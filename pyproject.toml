@@ -1,0 +1,23 @@
+[project]
+name = "reborn"
+version = "0.1.0"
+description = "REBORN — autonomous desktop AI agent"
+requires-python = ">=3.11"
+dependencies = [
+    "google-genai",
+    "pyautogui",
+    "mss",
+    "pywin32; platform_system == 'Windows'",
+    "psutil",
+    "Pillow",
+]
+
+[project.optional-dependencies]
+# Not used by main.py. Kept available for anyone who wants to swap back
+# to AnthropicReasoningClient (e.g. if free-tier Gemini rate limits or
+# reliability become a problem) without re-adding the dependency by hand.
+anthropic = ["anthropic"]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]
