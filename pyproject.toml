@@ -8,6 +8,7 @@ dependencies = [
     "pyautogui",
     "mss",
     "pywin32; platform_system == 'Windows'",
+    "pywinauto; platform_system == 'Windows'",
     "psutil",
     "Pillow",
 ]
@@ -21,3 +22,7 @@ anthropic = ["anthropic"]
 [tool.pytest.ini_options]
 pythonpath = ["."]
 testpaths = ["tests"]
+markers = [
+    "windows_integration: requires a real Windows desktop session (pywinauto/pywin32 actually controlling live windows). Excluded from a default `pytest` run; run explicitly with `pytest -m windows_integration` on Windows.",
+]
+addopts = "-m 'not windows_integration'"
