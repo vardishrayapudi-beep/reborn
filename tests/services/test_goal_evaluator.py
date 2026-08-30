@@ -5,6 +5,7 @@ import pytest
 
 from reborn.domain.goal import Goal
 from reborn.domain.memory_record import MemoryRecord
+from reborn.domain.world_state import UIElementState, WorldState
 from reborn.services.goal_evaluator import GoalEvaluationError, GoalEvaluator
 from tests.services.conftest import FakeReasoningClient, make_world_state
 
@@ -119,3 +120,33 @@ def test_evaluate_does_not_retry_on_failure():
         evaluator.evaluate(Goal(objective="Open Notepad"), make_world_state())
 
     assert len(client.calls) == 1
+
+
+def test_evaluate_works_and_passes_no_image_bytes_when_screenshot_is_absent():
+    client = FakeReasoningClient(json.dumps({"completed": True, "reason": "ok"}))
+    evaluator = GoalEvaluator(reasoning_client=client)
+    world_state = WorldState(captured_at=datetime.now(timezone.utc))  # no screenshot
+
+    result = evaluator.evaluate(Goal(objective="Open Notepad"), world_state)
+
+    assert result.completed is True
+    _, image_bytes = client.calls[0]
+    assert image_bytes is None
+    prompt, _ = client.calls[0]
+    assert "No screenshot was captured" in prompt
+
+
+def test_evaluate_prompt_includes_ui_elements_when_present():
+    client = FakeReasoningClient(json.dumps({"completed": True, "reason": "ok"}))
+    evaluator = GoalEvaluator(reasoning_client=client)
+    world_state = WorldState(
+        captured_at=datetime.now(timezone.utc),
+        ui_elements=(
+            UIElementState(name="", control_type="Edit", automation_id="addressbar", class_name=""),
+        ),
+    )
+
+    evaluator.evaluate(Goal(objective="Navigate to Google"), world_state)
+
+    prompt, _ = client.calls[0]
+    assert "addressbar" in prompt

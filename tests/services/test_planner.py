@@ -5,13 +5,16 @@ import pytest
 
 from reborn.domain.action import (
     ClickAction,
+    ClickElementAction,
     OpenAppAction,
     PressKeyAction,
     TypeAction,
+    TypeIntoElementAction,
     WaitAction,
 )
 from reborn.domain.goal import Goal
 from reborn.domain.memory_record import MemoryRecord
+from reborn.domain.world_state import UIElementState, WorldState
 from reborn.services.planner import Planner, PlanningError
 from tests.services.conftest import FakeReasoningClient, make_world_state
 
@@ -158,3 +161,60 @@ def test_plan_includes_objective_in_prompt():
 
     prompt, _ = client.calls[0]
     assert goal.objective in prompt
+
+
+def test_plan_returns_click_element_action():
+    client = FakeReasoningClient(json.dumps({"action": "CLICK_ELEMENT", "element": "Search"}))
+    planner = Planner(reasoning_client=client)
+
+    action = planner.plan(Goal(objective="Click search"), make_world_state())
+
+    assert action == ClickElementAction(element="Search")
+
+
+def test_plan_returns_type_into_element_action():
+    client = FakeReasoningClient(
+        json.dumps({"action": "TYPE_INTO_ELEMENT", "element": "Address bar", "text": "https://google.com"})
+    )
+    planner = Planner(reasoning_client=client)
+
+    action = planner.plan(Goal(objective="Navigate to Google"), make_world_state())
+
+    assert action == TypeIntoElementAction(element="Address bar", text="https://google.com")
+
+
+def test_plan_raises_on_click_element_missing_field():
+    client = FakeReasoningClient(json.dumps({"action": "CLICK_ELEMENT"}))  # missing element
+    planner = Planner(reasoning_client=client)
+
+    with pytest.raises(PlanningError):
+        planner.plan(Goal(objective="Click something"), make_world_state())
+
+
+def test_plan_prompt_includes_ui_elements_when_present():
+    client = FakeReasoningClient(json.dumps({"action": "WAIT", "seconds": 1}))
+    planner = Planner(reasoning_client=client)
+    world_state = WorldState(
+        captured_at=datetime.now(timezone.utc),
+        ui_elements=(UIElementState(name="Search", control_type="Button", automation_id="", class_name=""),),
+    )
+
+    planner.plan(Goal(objective="Click search"), world_state)
+
+    prompt, _ = client.calls[0]
+    assert "Search" in prompt
+    assert "CLICK_ELEMENT" in prompt
+
+
+def test_plan_works_and_passes_no_image_bytes_when_screenshot_is_absent():
+    client = FakeReasoningClient(json.dumps({"action": "WAIT", "seconds": 1}))
+    planner = Planner(reasoning_client=client)
+    world_state = WorldState(captured_at=datetime.now(timezone.utc))  # no screenshot
+
+    action = planner.plan(Goal(objective="Wait"), world_state)
+
+    assert action == WaitAction(seconds=1)
+    _, image_bytes = client.calls[0]
+    assert image_bytes is None
+    prompt, _ = client.calls[0]
+    assert "No screenshot was captured" in prompt

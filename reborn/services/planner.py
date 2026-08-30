@@ -4,9 +4,11 @@ from typing import Callable
 from reborn.domain.action import (
     Action,
     ClickAction,
+    ClickElementAction,
     OpenAppAction,
     PressKeyAction,
     TypeAction,
+    TypeIntoElementAction,
     WaitAction,
 )
 from reborn.domain.goal import Goal
@@ -14,6 +16,7 @@ from reborn.domain.memory_record import MemoryRecord
 from reborn.domain.world_state import WorldState
 from reborn.services.memory_formatting import format_memories_for_prompt
 from reborn.services.reasoning_client import ReasoningClient
+from reborn.services.ui_state_formatting import format_ui_elements_for_prompt
 
 
 class PlanningError(Exception):
@@ -51,6 +54,8 @@ class Planner:
         "PRESS_KEY": lambda p: PressKeyAction(key=p["key"]),
         "OPEN_APP": lambda p: OpenAppAction(app_name=p["app_name"]),
         "WAIT": lambda p: WaitAction(seconds=p["seconds"]),
+        "CLICK_ELEMENT": lambda p: ClickElementAction(element=p["element"]),
+        "TYPE_INTO_ELEMENT": lambda p: TypeIntoElementAction(element=p["element"], text=p["text"]),
     }
 
     def __init__(self, reasoning_client: ReasoningClient) -> None:
@@ -63,10 +68,9 @@ class Planner:
         relevant_memories: list[MemoryRecord] | None = None,
     ) -> Action:
         prompt = self._build_prompt(goal, world_state, relevant_memories or [])
+        image_bytes = world_state.screenshot.image_bytes if world_state.screenshot else None
         try:
-            raw_response = self._reasoning_client.complete(
-                prompt, image_bytes=world_state.screenshot.image_bytes
-            )
+            raw_response = self._reasoning_client.complete(prompt, image_bytes=image_bytes)
         except Exception as exc:
             raise PlanningError(f"ReasoningClient failed to respond: {exc}") from exc
         return self._parse_response(raw_response)
@@ -80,19 +84,33 @@ class Planner:
             if world_state.active_window
             else "Active window: unknown"
         )
+        screenshot_info = (
+            "The accompanying screenshot shows the current desktop state."
+            if world_state.screenshot
+            else "No screenshot was captured this cycle — rely on the "
+            "structured UI elements above to understand the current state."
+        )
         return (
             "You are planning the single next action toward a desktop task.\n"
             f"Goal: {goal.objective}\n"
             f"{window_info}\n"
+            f"{format_ui_elements_for_prompt(world_state.ui_elements)}\n"
             f"{format_memories_for_prompt(relevant_memories)}\n"
-            "The accompanying screenshot shows the current desktop state.\n"
+            f"{screenshot_info}\n"
+            "Prefer CLICK_ELEMENT/TYPE_INTO_ELEMENT (referencing an "
+            "observed UI element by name) over CLICK/TYPE with raw "
+            "coordinates whenever a suitable element is listed above — "
+            "semantic actions are more reliable. Fall back to "
+            "coordinate-based actions only when no listed element fits.\n"
             "Choose exactly ONE next action. Respond ONLY with JSON in one of "
             "these shapes:\n"
             '{"action": "CLICK", "x": int, "y": int}\n'
             '{"action": "TYPE", "text": string}\n'
             '{"action": "PRESS_KEY", "key": string}\n'
             '{"action": "OPEN_APP", "app_name": string}\n'
-            '{"action": "WAIT", "seconds": number}'
+            '{"action": "WAIT", "seconds": number}\n'
+            '{"action": "CLICK_ELEMENT", "element": string}\n'
+            '{"action": "TYPE_INTO_ELEMENT", "element": string, "text": string}'
         )
 
     def _parse_response(self, raw_response: str) -> Action:

@@ -6,6 +6,7 @@ from reborn.domain.memory_record import MemoryRecord
 from reborn.domain.world_state import WorldState
 from reborn.services.memory_formatting import format_memories_for_prompt
 from reborn.services.reasoning_client import ReasoningClient
+from reborn.services.ui_state_formatting import format_ui_elements_for_prompt
 
 
 @dataclass(frozen=True)
@@ -60,10 +61,9 @@ class GoalEvaluator:
         relevant_memories: list[MemoryRecord] | None = None,
     ) -> GoalEvaluation:
         prompt = self._build_prompt(goal, world_state, relevant_memories or [])
+        image_bytes = world_state.screenshot.image_bytes if world_state.screenshot else None
         try:
-            raw_response = self._reasoning_client.complete(
-                prompt, image_bytes=world_state.screenshot.image_bytes
-            )
+            raw_response = self._reasoning_client.complete(prompt, image_bytes=image_bytes)
         except Exception as exc:
             raise GoalEvaluationError(f"ReasoningClient failed to respond: {exc}") from exc
         return self._parse_response(raw_response)
@@ -77,12 +77,19 @@ class GoalEvaluator:
             if world_state.active_window
             else "Active window: unknown"
         )
+        screenshot_info = (
+            "The accompanying screenshot shows the current desktop state."
+            if world_state.screenshot
+            else "No screenshot was captured this cycle — rely on the "
+            "structured UI elements above to judge completion."
+        )
         return (
             "You are evaluating whether a desktop task has been completed.\n"
             f"Goal: {goal.objective}\n"
             f"{window_info}\n"
+            f"{format_ui_elements_for_prompt(world_state.ui_elements)}\n"
             f"{format_memories_for_prompt(relevant_memories)}\n"
-            "The accompanying screenshot shows the current desktop state.\n"
+            f"{screenshot_info}\n"
             'Respond ONLY with JSON: {"completed": bool, "reason": string}'
         )
 
