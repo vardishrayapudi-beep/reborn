@@ -1,17 +1,19 @@
 import subprocess
 import time
-
-import pyautogui
+from typing import Any, Callable
 
 from reborn.domain.action import (
     Action,
     ClickAction,
+    ClickElementAction,
     OpenAppAction,
     PressKeyAction,
     TypeAction,
+    TypeIntoElementAction,
     WaitAction,
 )
 from reborn.services.execution_error import ExecutionError
+from reborn.services.ui_automation import ElementQuery, UIAutomationService
 
 __all__ = ["Executor", "ExecutionError"]
 
@@ -24,10 +26,53 @@ class Executor:
     goals, never judges outcomes — it performs the given Action and
     returns. "Success" here means only "the action was mechanically
     carried out," not "the goal moved closer to completion."
+
+    Coordinate/keyboard-level actions (ClickAction, TypeAction,
+    PressKeyAction) still go through PyAutoGUI, unchanged. Semantic UI
+    actions (ClickElementAction, TypeIntoElementAction) are delegated
+    to an injected UIAutomationService, resolved against whichever
+    window currently has OS focus — Executor asks for that window
+    fresh on every call via find_active_window() rather than caching
+    one, the same "always current, never stale" principle WorldState
+    already follows. PyAutoGUI remains the fallback Executor turns to
+    whenever an action doesn't express itself in UI-Automation terms;
+    nothing here removes it.
+
+    PyAutoGUI is obtained through an injectable factory rather than a
+    module-level import, mirroring UIAutomationService's own
+    pywinauto factory and for the identical reasons (see that class's
+    docstring): pyautogui fails even to *import* without a working
+    display, so a module-level `import pyautogui` would make this
+    entire file — and every ordinary unit test that merely imports it
+    — fail in exactly that environment. The factory pattern keeps the
+    module importable everywhere and keeps tests running against
+    plain fakes rather than a real, display-dependent library.
     """
 
-    def __init__(self, app_launch_settle_seconds: float = 1.5) -> None:
+    def __init__(
+        self,
+        app_launch_settle_seconds: float = 1.5,
+        ui_automation: UIAutomationService | None = None,
+        pyautogui_factory: Callable[[], Any] | None = None,
+    ) -> None:
         self._app_launch_settle_seconds = app_launch_settle_seconds
+        self._ui_automation = ui_automation or UIAutomationService()
+        self._pyautogui_factory = pyautogui_factory or self._default_pyautogui_factory
+        self._pyautogui: Any | None = None
+
+    @staticmethod
+    def _default_pyautogui_factory() -> Any:
+        import pyautogui  # noqa: PLC0415 — see class docstring
+
+        return pyautogui
+
+    def _pyautogui_instance(self) -> Any:
+        if self._pyautogui is None:
+            try:
+                self._pyautogui = self._pyautogui_factory()
+            except Exception as exc:
+                raise ExecutionError("PyAutoGUI is unavailable on this platform/session") from exc
+        return self._pyautogui
 
     def execute(self, action: Action) -> None:
         try:
@@ -40,24 +85,28 @@ class Executor:
     def _dispatch(self, action: Action) -> None:
         match action:
             case ClickAction(x=x, y=y):
-                pyautogui.click(x, y)
+                self._pyautogui_instance().click(x, y)
             case TypeAction(text=text):
-                pyautogui.write(text)
+                self._pyautogui_instance().write(text)
             case PressKeyAction(key=key):
                 self._press_key(key)
             case OpenAppAction(app_name=app_name):
                 self._open_app(app_name)
             case WaitAction(seconds=seconds):
                 time.sleep(seconds)
+            case ClickElementAction(element=element):
+                self._click_element(element)
+            case TypeIntoElementAction(element=element, text=text):
+                self._type_into_element(element, text)
             case _:
                 raise ExecutionError(f"Unsupported action type: {type(action).__name__}")
 
     def _press_key(self, key: str) -> None:
         keys = [k.strip() for k in key.split("+")]
         if len(keys) > 1:
-            pyautogui.hotkey(*keys)
+            self._pyautogui_instance().hotkey(*keys)
         else:
-            pyautogui.press(keys[0])
+            self._pyautogui_instance().press(keys[0])
 
     def _open_app(self, app_name: str) -> None:
         subprocess.Popen(app_name, shell=True)
@@ -78,3 +127,35 @@ class Executor:
         # the window instead of a fixed sleep, but that's out of scope
         # for this fix.
         time.sleep(self._app_launch_settle_seconds)
+
+    def _click_element(self, element_name: str) -> None:
+        """
+        Resolves `element_name` to a control within the currently
+        active window and invokes it.
+
+        Uses find_unique_element rather than find_element: a bare
+        name coming from the planner is exactly the situation where
+        two same-named controls (e.g. two "OK" buttons in different
+        parts of the same window) must fail loudly — surfacing as
+        AmbiguousElementError, wrapped into ExecutionError by
+        execute() — rather than have Executor silently guess which
+        one was meant.
+        """
+        window = self._ui_automation.find_active_window()
+        target = self._ui_automation.find_unique_element(window, ElementQuery(name=element_name))
+        self._ui_automation.invoke(target)
+
+    def _type_into_element(self, element_name: str, text: str) -> None:
+        """
+        Resolves `element_name` to a control within the currently
+        active window, then focuses it, selects its existing content,
+        and types `text` into it — via UIAutomationService.type_into.
+
+        Deliberately does not press Enter or any other key afterward:
+        that is a separate PressKeyAction, decided by the planner and
+        dispatched through the case above, not implied by typing into
+        a field.
+        """
+        window = self._ui_automation.find_active_window()
+        target = self._ui_automation.find_unique_element(window, ElementQuery(name=element_name))
+        self._ui_automation.type_into(target, text)
