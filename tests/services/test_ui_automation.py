@@ -361,6 +361,25 @@ def test_find_unique_element_ambiguity_resolved_by_refining_query():
     assert found is ok_button
 
 
+def test_find_unique_element_disambiguates_same_name_by_automation_id():
+    # Two controls sharing an identical (or in this case, both blank)
+    # visible name — realistic for Chrome, where several toolbar
+    # controls report no window_text() at all — but with distinct,
+    # stable automation_id values. This is exactly the scenario a
+    # bare-name ElementQuery cannot resolve at all, and a structured
+    # selector exists to handle.
+    address_bar = FakeControl(text="", control_type="Edit", automation_id="view_1012", class_name="OmniboxViewViews")
+    search_box = FakeControl(text="", control_type="Edit", automation_id="view_2048", class_name="OmniboxViewViews")
+    window = FakeControl(children=[search_box, address_bar])
+    service = make_service(FakeDesktop())
+
+    found = service.find_unique_element(
+        window, ElementQuery(control_type="Edit", automation_id="view_1012", class_name="OmniboxViewViews")
+    )
+
+    assert found is address_bar
+
+
 def test_find_unique_element_raises_not_found_when_no_match():
     window = FakeControl(children=[FakeControl(text="Cancel")])
     service = make_service(FakeDesktop())

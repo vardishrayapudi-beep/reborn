@@ -6,6 +6,7 @@ import pytest
 from reborn.domain.action import (
     ClickAction,
     ClickElementAction,
+    ElementSelector,
     OpenAppAction,
     PressKeyAction,
     TypeAction,
@@ -218,3 +219,123 @@ def test_plan_works_and_passes_no_image_bytes_when_screenshot_is_absent():
     assert image_bytes is None
     prompt, _ = client.calls[0]
     assert "No screenshot was captured" in prompt
+
+
+# ----------------------------------------------------------------------
+# Structured selector parsing
+# ----------------------------------------------------------------------
+
+
+def test_plan_returns_click_element_action_with_selector():
+    client = FakeReasoningClient(
+        json.dumps(
+            {
+                "action": "CLICK_ELEMENT",
+                "element": "Address bar",
+                "selector": {
+                    "control_type": "Edit",
+                    "automation_id": "view_1012",
+                    "class_name": "OmniboxViewViews",
+                },
+            }
+        )
+    )
+    planner = Planner(reasoning_client=client)
+
+    action = planner.plan(Goal(objective="Click the address bar"), make_world_state())
+
+    assert action == ClickElementAction(
+        element="Address bar",
+        selector=ElementSelector(
+            control_type="Edit", automation_id="view_1012", class_name="OmniboxViewViews"
+        ),
+    )
+
+
+def test_plan_returns_type_into_element_action_with_selector():
+    client = FakeReasoningClient(
+        json.dumps(
+            {
+                "action": "TYPE_INTO_ELEMENT",
+                "text": "https://www.google.com",
+                "selector": {"control_type": "Edit", "automation_id": "view_1012"},
+            }
+        )
+    )
+    planner = Planner(reasoning_client=client)
+
+    action = planner.plan(Goal(objective="Navigate to Google"), make_world_state())
+
+    assert action == TypeIntoElementAction(
+        element="",
+        text="https://www.google.com",
+        selector=ElementSelector(control_type="Edit", automation_id="view_1012"),
+    )
+
+
+def test_plan_selector_without_element_name_still_parses():
+    # Structured selector alone, no "element" label at all — must be
+    # accepted, matching ElementSelector's own "at least one criterion"
+    # rule rather than requiring a name for logging purposes.
+    client = FakeReasoningClient(
+        json.dumps({"action": "CLICK_ELEMENT", "selector": {"automation_id": "view_1012"}})
+    )
+    planner = Planner(reasoning_client=client)
+
+    action = planner.plan(Goal(objective="Click it"), make_world_state())
+
+    assert action == ClickElementAction(selector=ElementSelector(automation_id="view_1012"))
+
+
+def test_plan_falls_back_to_element_name_when_selector_is_empty_dict():
+    # An empty selector object is falsy in Python, so
+    # _build_element_selector treats {} the same as "no selector was
+    # given" and falls back to the bare element name - verified here
+    # rather than assumed. (A selector with fields but zero criteria
+    # set isn't reachable through JSON parsing this way; that case is
+    # covered at the domain level by
+    # test_element_selector_rejects_empty_criteria.)
+    client = FakeReasoningClient(
+        json.dumps({"action": "CLICK_ELEMENT", "element": "Search", "selector": {}})
+    )
+    planner = Planner(reasoning_client=client)
+
+    action = planner.plan(Goal(objective="Click search"), make_world_state())
+    assert action == ClickElementAction(element="Search")
+
+
+def test_plan_raises_on_selector_with_unknown_field():
+    client = FakeReasoningClient(
+        json.dumps(
+            {
+                "action": "CLICK_ELEMENT",
+                "selector": {"unexpected_field": "x", "automation_id": "view_1012"},
+            }
+        )
+    )
+    planner = Planner(reasoning_client=client)
+
+    with pytest.raises(PlanningError):
+        planner.plan(Goal(objective="Click it"), make_world_state())
+
+
+def test_plan_click_element_still_works_with_bare_name_no_selector():
+    # Original schema shape, unaffected by the new capability.
+    client = FakeReasoningClient(json.dumps({"action": "CLICK_ELEMENT", "element": "Search"}))
+    planner = Planner(reasoning_client=client)
+
+    action = planner.plan(Goal(objective="Click search"), make_world_state())
+
+    assert action == ClickElementAction(element="Search")
+    assert action.selector is None
+
+
+def test_plan_prompt_mentions_selector_schema():
+    client = FakeReasoningClient(json.dumps({"action": "WAIT", "seconds": 1}))
+    planner = Planner(reasoning_client=client)
+
+    planner.plan(Goal(objective="Do something"), make_world_state())
+
+    prompt, _ = client.calls[0]
+    assert "selector" in prompt
+    assert "automation_id" in prompt

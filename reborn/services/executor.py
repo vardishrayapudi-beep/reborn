@@ -6,6 +6,7 @@ from reborn.domain.action import (
     Action,
     ClickAction,
     ClickElementAction,
+    ElementSelector,
     OpenAppAction,
     PressKeyAction,
     TypeAction,
@@ -34,9 +35,11 @@ class Executor:
     window currently has OS focus — Executor asks for that window
     fresh on every call via find_active_window() rather than caching
     one, the same "always current, never stale" principle WorldState
-    already follows. PyAutoGUI remains the fallback Executor turns to
-    whenever an action doesn't express itself in UI-Automation terms;
-    nothing here removes it.
+    already follows. When a semantic action carries a structured
+    ElementSelector, Executor prefers it over the action's bare
+    element name — see _resolve_element_query for why. PyAutoGUI
+    remains the fallback Executor turns to whenever an action doesn't
+    express itself in UI-Automation terms; nothing here removes it.
 
     PyAutoGUI is obtained through an injectable factory rather than a
     module-level import, mirroring UIAutomationService's own
@@ -94,10 +97,10 @@ class Executor:
                 self._open_app(app_name)
             case WaitAction(seconds=seconds):
                 time.sleep(seconds)
-            case ClickElementAction(element=element):
-                self._click_element(element)
-            case TypeIntoElementAction(element=element, text=text):
-                self._type_into_element(element, text)
+            case ClickElementAction(element=element, selector=selector):
+                self._click_element(element, selector)
+            case TypeIntoElementAction(element=element, text=text, selector=selector):
+                self._type_into_element(element, text, selector)
             case _:
                 raise ExecutionError(f"Unsupported action type: {type(action).__name__}")
 
@@ -128,26 +131,62 @@ class Executor:
         # for this fix.
         time.sleep(self._app_launch_settle_seconds)
 
-    def _click_element(self, element_name: str) -> None:
+    def _resolve_element_query(
+        self, element_name: str, selector: ElementSelector | None
+    ) -> ElementQuery:
         """
-        Resolves `element_name` to a control within the currently
+        Converts a semantic action's targeting information into a
+        service-layer ElementQuery.
+
+        This is the one place a domain-level ElementSelector is
+        allowed to cross into services.ui_automation.ElementQuery —
+        Executor is that boundary, playing the same role in this
+        direction that Perception already plays converting
+        ElementInfo into UIElementState in the other direction.
+
+        Prefers the structured selector when present:
+        automation_id/control_type/class_name are properties of the
+        control itself, whereas a bare visible name can be unstable
+        (e.g. Chrome's address bar reports the current URL as its
+        name — an ElementQuery(name=<url>) built from that name is
+        already describing content that may no longer be there by
+        the time this action executes). Falls back to the
+        visible-name query only when no selector was supplied,
+        preserving the original ClickElementAction("Search") /
+        TypeIntoElementAction("Search", text) behavior unchanged.
+        """
+        if selector is not None:
+            return ElementQuery(
+                name=selector.name,
+                control_type=selector.control_type,
+                automation_id=selector.automation_id,
+                class_name=selector.class_name,
+            )
+        return ElementQuery(name=element_name)
+
+    def _click_element(self, element_name: str, selector: ElementSelector | None) -> None:
+        """
+        Resolves the target (structured selector if given, otherwise
+        the bare element name) to a control within the currently
         active window and invokes it.
 
-        Uses find_unique_element rather than find_element: a bare
-        name coming from the planner is exactly the situation where
-        two same-named controls (e.g. two "OK" buttons in different
-        parts of the same window) must fail loudly — surfacing as
-        AmbiguousElementError, wrapped into ExecutionError by
-        execute() — rather than have Executor silently guess which
-        one was meant.
+        Uses find_unique_element rather than find_element: an
+        ambiguous target — whether a repeated bare name or a selector
+        matching more than one control — must fail loudly
+        (AmbiguousElementError, wrapped into ExecutionError below)
+        rather than have Executor silently guess which one was meant.
         """
         window = self._ui_automation.find_active_window()
-        target = self._ui_automation.find_unique_element(window, ElementQuery(name=element_name))
+        query = self._resolve_element_query(element_name, selector)
+        target = self._ui_automation.find_unique_element(window, query)
         self._ui_automation.invoke(target)
 
-    def _type_into_element(self, element_name: str, text: str) -> None:
+    def _type_into_element(
+        self, element_name: str, text: str, selector: ElementSelector | None
+    ) -> None:
         """
-        Resolves `element_name` to a control within the currently
+        Resolves the target (structured selector if given, otherwise
+        the bare element name) to a control within the currently
         active window, then focuses it, selects its existing content,
         and types `text` into it — via UIAutomationService.type_into.
 
@@ -157,5 +196,6 @@ class Executor:
         a field.
         """
         window = self._ui_automation.find_active_window()
-        target = self._ui_automation.find_unique_element(window, ElementQuery(name=element_name))
+        query = self._resolve_element_query(element_name, selector)
+        target = self._ui_automation.find_unique_element(window, query)
         self._ui_automation.type_into(target, text)

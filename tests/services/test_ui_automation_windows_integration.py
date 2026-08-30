@@ -87,3 +87,54 @@ def test_find_focus_and_type_into_a_real_address_bar(service):
         pytest.skip("No Edit control found in this Chrome window")
 
     service.type_into(address_bar, "https://www.google.com")
+
+
+def test_find_element_by_structured_metadata_in_real_chrome_window(service):
+    """
+    Verifies structured-selector resolution (this phase's actual goal)
+    against a real Chrome window, not just a bare visible name.
+
+    control_type="Edit" + class_name="OmniboxViewViews" are the
+    properties empirically observed on the address bar during manual
+    Windows testing reported separately (alongside
+    automation_id="view_1012", which is deliberately NOT hard-coded
+    into this query — automation_id values can differ across Chrome
+    versions/builds/machines, so anchoring this test to one specific
+    observed value would make it needlessly fragile; control_type +
+    class_name are the more portable pair for this assertion).
+
+    This test has not been executed on a real Windows machine as part
+    of this phase's work — see JOURNEY.md and the final report. It
+    exists so that running `pytest -m windows_integration` on Windows
+    will actually exercise this specific claim the next time someone
+    does have a live desktop session available.
+    """
+    from reborn.services.ui_automation import (
+        AmbiguousElementError,
+        ElementNotFoundError,
+        ElementQuery,
+        WindowNotFoundError,
+    )
+
+    try:
+        window = service.find_window("Chrome")
+    except WindowNotFoundError:
+        pytest.skip("No Chrome window open in this desktop session")
+
+    service.focus_window(window)
+
+    query = ElementQuery(control_type="Edit", class_name="OmniboxViewViews")
+    try:
+        address_bar = service.find_unique_element(window, query)
+    except ElementNotFoundError:
+        pytest.skip("No element matching control_type=Edit, class_name=OmniboxViewViews found")
+    except AmbiguousElementError:
+        pytest.fail(
+            "Structured query matched more than one element — this selector is not "
+            "unique enough on this Chrome build; the test itself needs a more specific "
+            "query (e.g. adding automation_id) rather than the production code being wrong"
+        )
+
+    # The resolved element must actually be usable, not just "found":
+    # exercise the exact operation TypeIntoElementAction would perform.
+    service.type_into(address_bar, "https://www.google.com")

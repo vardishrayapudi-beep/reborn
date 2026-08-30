@@ -412,3 +412,171 @@ find out whether this theoretical concern is a real one in practice.
   environment, not a design choice, and it is the most important
   thing to do next on real hardware before trusting this in
   production use.
+
+---
+
+## Entry 13 — Structured semantic UI selectors
+
+**Context — real Windows validation was performed since Entry 12,
+reported separately, not reproduced or re-verified within this
+entry's work:** on an actual Windows machine, `UIAutomationService`
+enumerated the desktop, found a real Chrome window ("Using Striver
+Sheet - Google Chrome"), and Chrome exposed 52 UIA elements. The
+address bar was discovered with `control_type="Edit"`,
+`automation_id="view_1012"`, `class_name="OmniboxViewViews"`. The
+production `Executor` successfully executed a real
+`TypeIntoElementAction` against that real address bar —
+`https://www.google.com` was typed in, and a subsequent
+`PressKeyAction("enter")` successfully navigated Chrome. This
+confirms the UIA execution path from Entry 6/7 is real and working,
+not just simulated. **This entry's own work below was not run against
+that or any other live Windows session** — see the closing section for
+exactly what remains unverified as a result.
+
+**The problem this phase fixes:** the semantic actions built in
+Entries 3/7 identify their target purely by a visible-name string
+(`ClickElementAction(element="Search")`). This is fragile whenever an
+element's visible name is itself the content being acted on, not a
+stable label. Chrome's address bar is the concrete case: its
+accessible name *is* the current URL — after any navigation, that
+name changes. A query built from a name observed in one Perception
+cycle (`ElementQuery(name="chatgpt.com/c/old-conversation-id")`) is
+already stale, and possibly wrong, by the time a later action tries
+to use it.
+
+**What we tried:** added `ElementSelector` — a domain-level,
+framework-independent structured selector
+(`name`/`control_type`/`automation_id`/`class_name`, all optional, at
+least one required) — as an optional field on both
+`ClickElementAction` and `TypeIntoElementAction`.
+
+**Why a new domain type instead of reusing
+`services.ui_automation.ElementQuery` directly:** exactly the same
+reasoning already established for `UIElementState` mirroring
+`ElementInfo` in Entry 5 — the domain layer must never depend on the
+services layer, or on pywinauto even transitively. `ElementSelector`
+has an identical shape to `ElementQuery` but lives in `action.py`,
+importing nothing but `dataclasses`. `Executor._resolve_element_query`
+is the single boundary point that converts a domain `ElementSelector`
+into a service-layer `ElementQuery` — the same role `Perception`
+already plays converting `ElementInfo` into `UIElementState` in the
+opposite direction. Confirmed directly: `action.py` still imports
+only `dataclasses`, unchanged from Entry 3.
+
+**Backward compatibility — additive, not breaking:** `element` on
+both actions changed from required to `element: str = ""`, and a new
+`selector: ElementSelector | None = None` field was added. Both
+actions now require *either* a non-empty `element` or a `selector`
+(validated in `__post_init__`) — the original
+`ClickElementAction("Search")` / `TypeIntoElementAction("Search",
+"hello")` construction, including positional-argument order, keeps
+working completely unchanged. Verified directly: all 16 original
+`test_action.py` tests still pass byte-for-byte unmodified, alongside
+12 new tests covering selector-only construction, both-given
+construction, and the "neither given" validation failure.
+
+**Executor:** `_resolve_element_query(element_name, selector)`
+prefers the structured selector when present (converts it 1:1 into an
+`ElementQuery`), falling back to `ElementQuery(name=element_name)`
+only when no selector was supplied. Both `_click_element` and
+`_type_into_element` still resolve through `find_unique_element` —
+unchanged from Entry 7 — so a structured selector matching more than
+one element still raises `AmbiguousElementError`, wrapped into
+`ExecutionError` exactly like the bare-name case. A selector is not
+exempt from "fail clearly rather than silently choosing an arbitrary
+element." No second matching system was introduced:
+`UIAutomationService.ElementQuery`/`find_element`/`find_unique_element`
+/`AmbiguousElementError` are reused as-is, unmodified.
+
+**Planner:** `_ACTION_BUILDERS["CLICK_ELEMENT"]` and
+`["TYPE_INTO_ELEMENT"]` now parse an optional `"selector"` object out
+of the JSON payload (via a new `_build_element_selector` helper) into
+an `ElementSelector`, falling back to `None` — and therefore to the
+original bare-name path — when no selector object is present or it's
+an empty dict. A malformed selector (unexpected keys, or one with zero
+criteria set) surfaces as `TypeError`/`ValueError`, already caught by
+`Planner._parse_response`'s existing exception handling and converted
+to `PlanningError` — no new error-handling code was needed. The
+prompt was extended to explicitly teach the model to prefer a
+structured selector over a bare visible name when
+`control_type`/`automation_id`/`class_name` are available from the
+observed elements listing, and to explain why (the address-bar-name
+instability problem, stated directly in the prompt).
+
+**Tests added, by category (all passing — see test-run section for
+exact commands/counts):**
+- Domain: `ElementSelector` construction/validation/immutability;
+  both actions accepting selector-only, both-given, and
+  neither-given (rejected) construction; explicit positional
+  backward-compatibility check.
+- `UIAutomationService`: same-name-different-automation_id
+  disambiguation (two blank-named `Edit` controls, resolved only by
+  `automation_id` — directly modeling Chrome's real toolbar
+  elements).
+- Executor: selector preferred over a deliberately stale `element`
+  string; selector-only (no element label) resolution; unchanged
+  bare-name fallback when no selector given; `AmbiguousElementError`
+  and `ElementNotFoundError` from a selector-based query both still
+  wrapped into `ExecutionError`.
+- Planner: parsing both semantic action shapes with a selector
+  present, selector-only (no element label), an empty-dict selector
+  correctly falling back to the bare name, an unknown selector field
+  correctly raising `PlanningError`, and the original bare-name shape
+  continuing to work unmodified.
+- Simulated end-to-end (the most direct proof of the actual fix):
+  `RealisticAddressBarUIAutomation` implements genuine AND-matching
+  over an element whose `name` mutates exactly like Chrome's real
+  address bar does. Two focused tests prove — through that real
+  matching logic, not a hand-coded shortcut — that (a) a structured
+  selector resolves the same element correctly both before and after
+  its name changes, and (b) a query built from the *old* name
+  genuinely fails (`ElementNotFoundError`) once the name has changed
+  — reproducing the exact failure this phase exists to fix. A third
+  test runs the full real `Agent`/`Perception`/`GoalEvaluator`/
+  `Planner`/`Executor` pipeline with a scripted planner response using
+  a structured selector, completing the goal in 2 cycles despite the
+  address bar's name changing partway through — proving the fix holds
+  end-to-end, not just at the matching-logic level.
+- Windows integration: one new test,
+  `test_find_element_by_structured_metadata_in_real_chrome_window`,
+  added to the existing `windows_integration`-marked module. Uses
+  `ElementQuery(control_type="Edit", class_name="OmniboxViewViews")`
+  deliberately *without* hard-coding `automation_id="view_1012"` —
+  that exact value was observed on one specific Chrome
+  build/machine during the manual validation described above, and
+  anchoring a test to it risks fragility across Chrome versions;
+  `control_type` + `class_name` together are the more portable pair
+  for this assertion. Skips cleanly if no Chrome window or no
+  matching element is found, and explicitly fails (rather than
+  silently passing) if the query turns out to be ambiguous on a given
+  machine, distinguishing "test needs a tighter query" from
+  "production code is broken."
+
+**What was actually verified in this entry's work, and what was
+not:**
+- Verified: the full default `pytest` suite passes, including every
+  test listed above, run in this (Linux) development environment
+  against fakes/simulations only.
+- Verified: `pytest -m windows_integration` correctly selects the (now
+  4) Windows-only tests, which self-skip via their `sys.platform`
+  guard here, since this environment is not Windows.
+- **Not verified in this entry's work:** the new
+  `test_find_element_by_structured_metadata_in_real_chrome_window`
+  test has never actually been executed against a real Chrome window.
+  It exists, is correctly gated behind `windows_integration`, and is
+  ready to run the next time a live Windows desktop session is
+  available — but running it is still an open item, not a completed
+  one. The real Windows validation described in this entry's opening
+  paragraph predates this entry's changes and did not exercise this
+  specific new structured-selector code path.
+
+**Architectural conclusion:** the `ElementSelector` -> `ElementQuery`
+boundary conversion in `Executor` is the same shape of decision as
+`UIElementState` -> `ElementInfo` translation in `Perception` (Entry
+5) and the lazy-import pattern shared by `UIAutomationService`/
+`Perception`/`Executor` (Entries 4/6/7) — this codebase now has three
+instances of "the same architectural idea applied at a different
+boundary," which is a reasonable sign the underlying principles (keep
+the domain layer pure, make the services layer the single place
+framework specifics are allowed to leak in) are actually load-bearing
+rather than decorative.

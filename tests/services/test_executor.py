@@ -5,6 +5,7 @@ import pytest
 from reborn.domain.action import (
     ClickAction,
     ClickElementAction,
+    ElementSelector,
     OpenAppAction,
     PressKeyAction,
     TypeAction,
@@ -15,6 +16,7 @@ from reborn.services.execution_error import ExecutionError
 from reborn.services.executor import Executor
 from reborn.services.ui_automation import (
     AmbiguousElementError,
+    ElementNotFoundError,
     ElementQuery,
     WindowNotFoundError,
 )
@@ -275,3 +277,85 @@ def test_unsupported_action_type_raises_execution_error():
 
     with pytest.raises(ExecutionError):
         executor._dispatch(NotAnAction())
+
+
+# ----------------------------------------------------------------------
+# Structured selector resolution
+# ----------------------------------------------------------------------
+
+
+def test_execute_click_element_action_uses_selector_when_present():
+    window = object()
+    element = object()
+    automation = FakeUIAutomation(window=window, element=element)
+    executor = make_executor(ui_automation=automation)
+    selector = ElementSelector(control_type="Edit", automation_id="view_1012", class_name="OmniboxViewViews")
+
+    # element is deliberately an unstable/stale value (e.g. what a
+    # Chrome address bar's name looked like before this navigation) -
+    # the selector, not this name, must be what actually gets used.
+    executor.execute(ClickElementAction(element="chatgpt.com/c/old-stale-url", selector=selector))
+
+    assert automation.find_unique_element_calls == [
+        (window, ElementQuery(control_type="Edit", automation_id="view_1012", class_name="OmniboxViewViews"))
+    ]
+    assert automation.invoke_calls == [element]
+
+
+def test_execute_type_into_element_action_uses_selector_when_present():
+    window = object()
+    element = object()
+    automation = FakeUIAutomation(window=window, element=element)
+    executor = make_executor(ui_automation=automation)
+    selector = ElementSelector(control_type="Edit", automation_id="view_1012", class_name="OmniboxViewViews")
+
+    executor.execute(TypeIntoElementAction(selector=selector, text="https://www.google.com"))
+
+    assert automation.find_unique_element_calls == [
+        (window, ElementQuery(control_type="Edit", automation_id="view_1012", class_name="OmniboxViewViews"))
+    ]
+    assert automation.type_into_calls == [(element, "https://www.google.com")]
+
+
+def test_execute_click_element_action_falls_back_to_name_when_no_selector():
+    window = object()
+    element = object()
+    automation = FakeUIAutomation(window=window, element=element)
+    executor = make_executor(ui_automation=automation)
+
+    executor.execute(ClickElementAction(element="Search"))
+
+    assert automation.find_unique_element_calls == [(window, ElementQuery(name="Search"))]
+
+
+def test_execute_click_element_action_with_selector_and_no_element_name():
+    window = object()
+    element = object()
+    automation = FakeUIAutomation(window=window, element=element)
+    executor = make_executor(ui_automation=automation)
+    selector = ElementSelector(automation_id="view_1012")
+
+    executor.execute(ClickElementAction(selector=selector))
+
+    assert automation.find_unique_element_calls == [(window, ElementQuery(automation_id="view_1012"))]
+
+
+def test_execute_click_element_action_wraps_ambiguous_selector_match():
+    # Two elements both matching a structured selector must fail
+    # loudly through ExecutionError, exactly like the bare-name case -
+    # a selector is not exempt from the "never guess" rule.
+    automation = FakeUIAutomation(find_unique_element_error=AmbiguousElementError("ambiguous"))
+    executor = make_executor(ui_automation=automation)
+    selector = ElementSelector(control_type="Edit")
+
+    with pytest.raises(ExecutionError):
+        executor.execute(ClickElementAction(selector=selector))
+
+
+def test_execute_type_into_element_action_wraps_selector_not_found():
+    automation = FakeUIAutomation(find_unique_element_error=ElementNotFoundError("not found"))
+    executor = make_executor(ui_automation=automation)
+    selector = ElementSelector(automation_id="does-not-exist")
+
+    with pytest.raises(ExecutionError):
+        executor.execute(TypeIntoElementAction(selector=selector, text="hello"))

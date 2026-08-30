@@ -35,13 +35,20 @@ import sys
 from types import SimpleNamespace
 from unittest.mock import patch
 
+import pytest
+
 from reborn.domain.goal import Goal
 from reborn.services.agent import Agent
 from reborn.services.executor import Executor
 from reborn.services.goal_evaluator import GoalEvaluator
 from reborn.services.perception import Perception
 from reborn.services.planner import Planner
-from reborn.services.ui_automation import ElementInfo, ElementNotFoundError, WindowNotFoundError
+from reborn.services.ui_automation import (
+    ElementInfo,
+    ElementNotFoundError,
+    ElementQuery,
+    WindowNotFoundError,
+)
 
 
 class ScriptedReasoningClient:
@@ -160,3 +167,141 @@ def test_end_to_end_open_google_in_chrome_via_semantic_actions(monkeypatch):
     # was never sent a screenshot or asked to interpret one.
     assert all(image_bytes is None for _, image_bytes in reasoning_client.calls)
     assert len(reasoning_client.calls) == 3  # evaluate, plan, evaluate
+
+
+# ----------------------------------------------------------------------
+# Structured selectors surviving an unstable element name
+#
+# The problem this phase fixes, made concrete: real Windows testing
+# (reported separately, not reproduced here) found that Chrome's
+# address bar reports its *current URL* as its accessible name — a
+# value that changes on every navigation. A bare
+# ElementQuery(name=<url captured at observation time>) is therefore
+# already describing stale content by the time an action executes.
+#
+# RealisticElementUIAutomation below is deliberately more faithful
+# than SimulatedChromeUIAutomation above: its find_unique_element
+# implements genuine AND-matching over the element's actual current
+# properties — the same semantics
+# UIAutomationService.find_unique_element implements for real — so
+# these tests *prove* the fix via real matching logic, not a
+# hand-coded shortcut for this one scenario.
+# ----------------------------------------------------------------------
+
+
+class RealisticAddressBarUIAutomation:
+    """
+    Simulates exactly one element — an address-bar-like control whose
+    `name` mutates to reflect whatever was last typed into it (mirrors
+    Chrome's real, empirically observed behavior), while
+    control_type/automation_id/class_name stay fixed, since those
+    describe the control itself rather than its displayed content.
+    """
+
+    def __init__(self, initial_name: str):
+        self._name = initial_name
+        self.window_title = "Chrome"
+        self._window = object()
+        self._element = object()
+
+    def _current_info(self) -> ElementInfo:
+        return ElementInfo(
+            name=self._name, control_type="Edit", automation_id="view_1012", class_name="OmniboxViewViews"
+        )
+
+    def find_window(self, title_contains: str):
+        return self._window
+
+    def enumerate_elements(self, window):
+        return [self._current_info()]
+
+    def find_active_window(self):
+        return self._window
+
+    def find_unique_element(self, window, query):
+        # Genuine AND-matching against the element's *current* state —
+        # not a shortcut — so a match here means the query would
+        # really have resolved correctly at this point in time.
+        info = self._current_info()
+        matched = (
+            (query.name is None or query.name == info.name)
+            and (query.control_type is None or query.control_type == info.control_type)
+            and (query.automation_id is None or query.automation_id == info.automation_id)
+            and (query.class_name is None or query.class_name == info.class_name)
+        )
+        if not matched:
+            raise ElementNotFoundError(repr(query))
+        return self._element
+
+    def type_into(self, element, text, select_existing=True):
+        assert element is self._element
+        self._name = text  # Chrome's real behavior: name becomes the newly-typed URL
+        if "google.com" in text:
+            self.window_title = "Google - Google Chrome"
+
+
+def test_structured_selector_resolves_element_despite_unstable_name():
+    browser = RealisticAddressBarUIAutomation(initial_name="chatgpt.com/c/old-conversation-id")
+    selector_query = ElementQuery(control_type="Edit", automation_id="view_1012", class_name="OmniboxViewViews")
+
+    # A selector built from stable properties succeeds regardless of
+    # the element's current (unstable) name.
+    target = browser.find_unique_element(browser.find_active_window(), selector_query)
+    browser.type_into(target, "https://www.google.com")
+
+    assert browser._name == "https://www.google.com"
+    assert browser.window_title == "Google - Google Chrome"
+
+
+def test_bare_stale_name_query_fails_after_the_name_changes():
+    # The exact failure mode this phase fixes, proven directly: a
+    # query built from a name observed before navigation no longer
+    # matches the same element after that name has changed — which is
+    # exactly what would happen if Planner kept reusing a name it
+    # observed in an earlier cycle.
+    browser = RealisticAddressBarUIAutomation(initial_name="chatgpt.com/c/old-conversation-id")
+    browser.type_into(browser._element, "https://www.google.com")  # name is now the new URL
+
+    stale_name_query = ElementQuery(name="chatgpt.com/c/old-conversation-id")
+
+    with pytest.raises(ElementNotFoundError):
+        browser.find_unique_element(browser.find_active_window(), stale_name_query)
+
+
+def test_end_to_end_navigation_via_structured_selector_survives_unstable_name(monkeypatch):
+    """
+    Full pipeline (real Agent/Perception/GoalEvaluator/Planner/
+    Executor), where the planner is scripted to emit a structured
+    selector rather than the element's (unstable) visible name —
+    proving the complete path works end-to-end, not just the
+    UIAutomationService matching logic in isolation above.
+    """
+    browser = RealisticAddressBarUIAutomation(initial_name="chatgpt.com/c/old-conversation-id")
+    install_fake_win32(monkeypatch, browser)
+
+    reasoning_client = ScriptedReasoningClient(
+        [
+            '{"completed": false, "reason": "not yet on google"}',
+            '{"action": "TYPE_INTO_ELEMENT", "element": "Address bar", '
+            '"selector": {"control_type": "Edit", "automation_id": "view_1012", '
+            '"class_name": "OmniboxViewViews"}, "text": "https://www.google.com"}',
+            '{"completed": true, "reason": "Chrome now shows Google"}',
+        ]
+    )
+
+    agent = Agent(
+        perception=Perception(ui_automation=browser),
+        goal_evaluator=GoalEvaluator(reasoning_client=reasoning_client),
+        planner=Planner(reasoning_client=reasoning_client),
+        executor=Executor(ui_automation=browser),
+        max_cycles=5,
+    )
+
+    with patch("reborn.services.perception.mss.mss", side_effect=Exception("no display")), \
+         patch("reborn.services.perception.psutil.Process") as mock_process:
+        mock_process.return_value.name.return_value = "chrome.exe"
+        result = agent.run(Goal(objective="Open Google in Chrome"))
+
+    assert result.cycles_run == 2
+    assert browser.window_title == "Google - Google Chrome"
+    assert browser._name == "https://www.google.com"

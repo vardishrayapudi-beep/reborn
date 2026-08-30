@@ -5,6 +5,7 @@ from reborn.domain.action import (
     Action,
     ClickAction,
     ClickElementAction,
+    ElementSelector,
     OpenAppAction,
     PressKeyAction,
     TypeAction,
@@ -17,6 +18,40 @@ from reborn.domain.world_state import WorldState
 from reborn.services.memory_formatting import format_memories_for_prompt
 from reborn.services.reasoning_client import ReasoningClient
 from reborn.services.ui_state_formatting import format_ui_elements_for_prompt
+
+
+def _build_element_selector(payload: dict) -> ElementSelector | None:
+    """
+    Parses an optional "selector" object out of a CLICK_ELEMENT/
+    TYPE_INTO_ELEMENT payload into a domain ElementSelector.
+
+    Returns None when no selector was given, so callers fall back to
+    the bare "element" name path unchanged. Any malformed selector
+    (unexpected keys, or a selector object with zero criteria set)
+    surfaces as TypeError/ValueError, which Planner._parse_response
+    already catches and turns into a PlanningError — a malformed
+    selector from the reasoning model is a planning failure, not
+    something to silently patch over.
+    """
+    selector_data = payload.get("selector")
+    if not selector_data:
+        return None
+    return ElementSelector(**selector_data)
+
+
+def _build_click_element(payload: dict) -> Action:
+    return ClickElementAction(
+        element=payload.get("element", ""),
+        selector=_build_element_selector(payload),
+    )
+
+
+def _build_type_into_element(payload: dict) -> Action:
+    return TypeIntoElementAction(
+        element=payload.get("element", ""),
+        text=payload["text"],
+        selector=_build_element_selector(payload),
+    )
 
 
 class PlanningError(Exception):
@@ -54,8 +89,8 @@ class Planner:
         "PRESS_KEY": lambda p: PressKeyAction(key=p["key"]),
         "OPEN_APP": lambda p: OpenAppAction(app_name=p["app_name"]),
         "WAIT": lambda p: WaitAction(seconds=p["seconds"]),
-        "CLICK_ELEMENT": lambda p: ClickElementAction(element=p["element"]),
-        "TYPE_INTO_ELEMENT": lambda p: TypeIntoElementAction(element=p["element"], text=p["text"]),
+        "CLICK_ELEMENT": _build_click_element,
+        "TYPE_INTO_ELEMENT": _build_type_into_element,
     }
 
     def __init__(self, reasoning_client: ReasoningClient) -> None:
@@ -97,11 +132,20 @@ class Planner:
             f"{format_ui_elements_for_prompt(world_state.ui_elements)}\n"
             f"{format_memories_for_prompt(relevant_memories)}\n"
             f"{screenshot_info}\n"
-            "Prefer CLICK_ELEMENT/TYPE_INTO_ELEMENT (referencing an "
-            "observed UI element by name) over CLICK/TYPE with raw "
-            "coordinates whenever a suitable element is listed above — "
-            "semantic actions are more reliable. Fall back to "
+            "Prefer CLICK_ELEMENT/TYPE_INTO_ELEMENT over CLICK/TYPE with "
+            "raw coordinates whenever a suitable element is listed above "
+            "— semantic actions are more reliable. Fall back to "
             "coordinate-based actions only when no listed element fits.\n"
+            "When targeting an element, prefer a structured \"selector\" "
+            "(control_type/automation_id/class_name from the observed "
+            "elements above) over relying on the element's visible name "
+            "alone — a visible name can change (e.g. a browser address "
+            "bar's name is the current URL, which changes on every "
+            "navigation) while control_type/automation_id/class_name "
+            "identify the control itself and remain valid regardless of "
+            "its displayed content. Include \"element\" as a "
+            "human-readable label even when using \"selector\" — it is "
+            "not required to be accurate in that case, only descriptive.\n"
             "Choose exactly ONE next action. Respond ONLY with JSON in one of "
             "these shapes:\n"
             '{"action": "CLICK", "x": int, "y": int}\n'
@@ -110,7 +154,15 @@ class Planner:
             '{"action": "OPEN_APP", "app_name": string}\n'
             '{"action": "WAIT", "seconds": number}\n'
             '{"action": "CLICK_ELEMENT", "element": string}\n'
-            '{"action": "TYPE_INTO_ELEMENT", "element": string, "text": string}'
+            '{"action": "CLICK_ELEMENT", "element": string (optional label), '
+            '"selector": {"control_type": string, "automation_id": string, '
+            '"class_name": string, "name": string} (include only the fields '
+            "you actually know)}\n"
+            '{"action": "TYPE_INTO_ELEMENT", "element": string, "text": string}\n'
+            '{"action": "TYPE_INTO_ELEMENT", "element": string (optional label), '
+            '"selector": {"control_type": string, "automation_id": string, '
+            '"class_name": string, "name": string} (include only the fields '
+            'you actually know), "text": string}'
         )
 
     def _parse_response(self, raw_response: str) -> Action:
