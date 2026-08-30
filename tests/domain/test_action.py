@@ -4,9 +4,11 @@ import pytest
 
 from reborn.domain.action import (
     ClickAction,
+    ClickElementAction,
     OpenAppAction,
     PressKeyAction,
     TypeAction,
+    TypeIntoElementAction,
     WaitAction,
 )
 
@@ -51,3 +53,51 @@ def test_actions_are_immutable():
     action = ClickAction(x=1, y=1)
     with pytest.raises(FrozenInstanceError):
         action.x = 2
+
+
+def test_click_element_action_accepts_valid_element():
+    action = ClickElementAction(element="Search")
+    assert action.element == "Search"
+
+
+def test_click_element_action_rejects_empty_element():
+    with pytest.raises(ValueError):
+        ClickElementAction(element="")
+
+
+def test_click_element_action_rejects_whitespace_only_element():
+    with pytest.raises(ValueError):
+        ClickElementAction(element="   ")
+
+
+def test_click_element_action_is_immutable():
+    action = ClickElementAction(element="Search")
+    with pytest.raises(FrozenInstanceError):
+        action.element = "Other"
+
+
+def test_type_into_element_action_accepts_valid_element_and_text():
+    action = TypeIntoElementAction(element="Address bar", text="https://google.com")
+    assert action.element == "Address bar"
+    assert action.text == "https://google.com"
+
+
+def test_type_into_element_action_rejects_empty_element():
+    with pytest.raises(ValueError):
+        TypeIntoElementAction(element="", text="https://google.com")
+
+
+def test_type_into_element_action_rejects_whitespace_only_element():
+    with pytest.raises(ValueError):
+        TypeIntoElementAction(element="   ", text="https://google.com")
+
+
+def test_type_into_element_action_rejects_empty_text():
+    with pytest.raises(ValueError):
+        TypeIntoElementAction(element="Address bar", text="")
+
+
+def test_type_into_element_action_is_immutable():
+    action = TypeIntoElementAction(element="Address bar", text="https://google.com")
+    with pytest.raises(FrozenInstanceError):
+        action.text = "https://bing.com"
