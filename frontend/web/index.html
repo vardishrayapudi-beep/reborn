@@ -1,0 +1,47 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>REBORN</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <!--
+    Everything the user sees lives inside #companion-root. There is
+    deliberately nothing else in this document: no header, no
+    navigation, no chrome of any kind — the window itself IS the
+    widget (see companion_window.py, which sizes the native window to
+    fit exactly this content, frameless and transparent).
+  -->
+  <div id="companion-root" data-state="idle">
+    <div id="bubble" class="bubble" hidden>
+      <div id="command-echo" class="command-echo" hidden></div>
+      <div id="status" class="status" aria-live="polite"></div>
+      <input
+        id="command-input"
+        class="command-input"
+        type="text"
+        placeholder="What can I do for you?"
+        autocomplete="off"
+        spellcheck="false"
+      />
+    </div>
+
+    <button id="companion" class="companion" type="button" aria-label="REBORN companion — click to give a command">
+      <svg class="companion-face" viewBox="0 0 64 64" width="44" height="44" aria-hidden="true">
+        <!-- Minimal geometric puppy: two ears, a rounded head, dot eyes, a small snout. -->
+        <ellipse class="ear ear-left" cx="16" cy="22" rx="8" ry="13" transform="rotate(-18 16 22)" />
+        <ellipse class="ear ear-right" cx="48" cy="22" rx="8" ry="13" transform="rotate(18 48 22)" />
+        <circle class="head" cx="32" cy="34" r="19" />
+        <circle class="eye eye-left" cx="25" cy="31" r="2.4" />
+        <circle class="eye eye-right" cx="39" cy="31" r="2.4" />
+        <ellipse class="snout" cx="32" cy="41" rx="9" ry="6" />
+        <circle class="nose" cx="32" cy="38.5" r="2.1" />
+      </svg>
+    </button>
+  </div>
+
+  <script type="module" src="app.js"></script>
+</body>
+</html>

@@ -11,6 +11,7 @@ dependencies = [
     "pywinauto; platform_system == 'Windows'",
     "psutil",
     "Pillow",
+    "pywebview",
 ]
 
 [project.optional-dependencies]

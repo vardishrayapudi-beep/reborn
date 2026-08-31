@@ -580,3 +580,150 @@ boundary," which is a reasonable sign the underlying principles (keep
 the domain layer pure, make the services layer the single place
 framework specifics are allowed to leak in) are actually load-bearing
 rather than decorative.
+
+---
+
+## Entry 14 — Phase 8: the desktop companion MVP
+
+**Why a companion instead of a dashboard:** REBORN's product idea is
+"a tiny desktop creature that can operate the computer," not "an
+enterprise SaaS control panel." A dashboard/sidebar/settings-panel
+UI would compete with that idea rather than express it — every prior
+entry in this journal has been about REBORN *acting* through UI
+Automation without needing a heavy interface of its own; the
+companion frontend exists only to give a human a small, low-friction
+way to hand it a goal, not to become a second product surface with
+its own navigation and state to maintain.
+
+**Technology decision — pywebview + plain HTML/CSS/JS, not
+Electron/Tauri/React+Vite:** this repository had zero Node.js build
+tooling before this phase (no `package.json` anywhere). Electron
+bundles an entire Chromium + Node runtime per app; Tauri requires a
+Rust toolchain; React+Vite requires a JS build pipeline (bundler, dev
+server, transpilation) — all real, ongoing costs unjustified by a
+widget this small, whose actual logic (a state machine with six
+states, one async task boundary, and thin DOM-event wiring) does not
+need a component framework to stay manageable. pywebview needs only
+one Python dependency, renders the existing plain HTML/CSS/JS
+directly in a native OS webview control, and provides `js_api` — a
+built-in Python<->JavaScript bridge — which is exactly the
+"clean interface for connecting to the Python REBORN engine later"
+this phase asked for, with no additional design needed to invent one.
+
+**What was implemented:**
+- `frontend/web/companion-state.mjs` — a pure, dependency-free state
+  machine (`IDLE -> OPEN -> THINKING -> WORKING -> {SUCCESS, ERROR}
+  -> IDLE`), unit-tested with Node's built-in test runner (no jsdom,
+  no browser, no test-framework dependency) — this existed already at
+  the start of this phase's work, not written new here, but is the
+  foundation everything else in this entry builds on.
+- `frontend/web/api.mjs` — the single function (`submitTask`) through
+  which the frontend ever asks the engine to do something. Currently
+  a local mock: logs the command and resolves after a short simulated
+  delay. Also pre-existing at the start of this phase.
+- `frontend/web/index.html` / `style.css` — the actual companion UI:
+  a small circular button with an inline SVG puppy face (geometric
+  shapes — no external image asset, no elaborate character
+  animation), and a rounded command bubble that appears above it.
+  Visual states (idle/thinking/working/success/error) are expressed
+  through small CSS keyframe animations keyed off a `data-state`
+  attribute — a gentle bob when idle, a head-tilt while thinking, a
+  soft pulse while working, one bounce on success, one shake on
+  error — deliberately lightweight, matching the explicit instruction
+  not to spend this phase producing elaborate art.
+- `frontend/web/app.js` — thin DOM-event wiring: translates clicks/
+  keystrokes into state-machine events, reflects the resulting state
+  back onto the DOM, and calls `submitTask` when a command is
+  submitted. Contains no business logic of its own — everything it
+  does was already covered by testing the two modules it glues
+  together.
+- `frontend/companion_window.py` — the pywebview desktop shell: a
+  small (280x260), frameless, transparent, always-on-top,
+  draggable-by-background window loading `index.html`, with an `Api`
+  class exposed as `window.pywebview.api.*`. `Api.submit_task`
+  currently mirrors `api.mjs`'s mock exactly on the Python side, so
+  both layers behave consistently even before they're actually wired
+  together.
+
+**Backward/forward compatibility — the actual engine connection
+point:** `Api.submit_task(command: str) -> dict` is deliberately
+shaped to match what a real integration will need (a command string
+in, a dict with at least `"ok"` out). Swapping the mock for a real
+call means replacing only two things: `api.mjs`'s body (uncomment
+`window.pywebview.api.submit_task(command)`, delete the
+`setTimeout`), and `Api.submit_task`'s body (call into
+`reborn.services.agent.Agent.run()` or an equivalent, instead of
+printing and returning a fixed payload). Neither the frontend's call
+site nor the `Api` class's shape needs to change. This phase
+deliberately does not make that swap — Phase 8's brief was the
+companion frontend, and the existing repository does not yet expose
+an "extremely clean interface" for one-shot task submission from
+outside the `Agent.run(Goal, ...)` loop shape (it takes a `Goal`
+object and drives a full observe/evaluate/plan/execute cycle to
+completion or failure, not a fire-and-forget task queue) — building
+that interface well is future work, not something to improvise
+quickly inside a frontend-focused phase.
+
+**Architectural boundary respected:** `companion_window.py` imports
+nothing from `reborn.domain` or `reborn.services`. No pywinauto,
+pyautogui, Planner, Agent, or GoalEvaluator logic exists anywhere in
+`frontend/`. The frontend is not the agent — it is a small client
+that will eventually call the agent through one narrow function.
+
+**What was actually tested, and how — honestly, not glossed over:**
+- `node --test frontend/web/*.test.mjs`: **20 passed** — 17
+  pre-existing state-machine tests (unmodified) + 3 new tests added
+  in this entry's work covering `submitTask`'s mock resolution,
+  logging, and async-not-sync behavior. (Note: a bare directory path
+  like `node --test frontend/web/` does not reliably auto-discover
+  `.test.mjs` files on the Node version in this environment
+  — v22.22.2 — confirmed by direct reproduction; the glob form above
+  is what actually works, and the stale comment in
+  `companion-state.test.mjs` referencing the non-working form was
+  corrected as part of this entry's verification.)
+- `pytest` (Python suite): **202 passed, 1 skipped, 4 deselected** —
+  identical counts to before this phase's changes; nothing in the
+  existing engine was touched or broken.
+- `frontend/companion_window.py` was verified to **import cleanly**
+  and its `Api.submit_task` method was called directly and verified
+  to return the correct mock payload — entirely headless, no GUI
+  involved.
+- **What was explicitly NOT tested, stated plainly:** this
+  environment has no display and no GTK/Qt backend available
+  (confirmed directly: `DISPLAY` is unset, `import gi;
+  gi.require_version("Gtk", "3.0")` raises `ValueError: Namespace Gtk
+  not available`). `webview.start()` was never called. No one has
+  ever seen this window actually render — not the transparency, not
+  the frameless/draggable behavior, not the always-on-top behavior,
+  not the puppy SVG's appearance, not the bubble's animations, not
+  the real pywebview JS<->Python bridge actually connecting end to
+  end. Every claim above about the UI's *behavior* is a claim about
+  the code that was written, not an observation of it running. This
+  mirrors the exact honesty pattern established in Entry 10/13 for
+  real Windows UI Automation testing, applied here to real window
+  rendering.
+- `app.js` itself (the DOM wiring) has zero automated test coverage.
+  Testing it properly would require jsdom or a real
+  browser/webview-driving tool (Playwright, or pywebview's own
+  headless test mode) — meaningfully heavier tooling than anything
+  else in this project's frontend, and a deliberate line not crossed
+  in this phase per the explicit instruction not to build "an
+  enormous test suite for a tiny UI." This is a real gap, not an
+  oversight: the ten functional requirements this phase listed
+  (companion appears, is clickable, bubble opens, input focuses,
+  Enter submits, etc.) are implemented in `app.js` but verified only
+  by code review here, not by an automated test or a human clicking
+  through the actual running app.
+
+**What remains before this is a real, verified companion:**
+1. Actually run `python frontend/companion_window.py` on a real
+   desktop (Windows, matching the project's target platform) and
+   visually confirm the window renders, is transparent, floats
+   above other windows, is draggable, and that clicking it truly
+   opens the bubble with working keyboard focus.
+2. Decide on and build the real `Api.submit_task` <-> `Agent`
+   integration — including deciding what "one command in, one result
+   out" should mean for an agent whose real interface is
+   goal-driven multi-cycle execution, not a single request/response.
+3. Consider `app.js` test coverage if the interaction logic grows
+   past what code review can reliably verify.
