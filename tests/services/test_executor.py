@@ -46,7 +46,7 @@ def test_execute_open_app_action_launches_subprocess_and_waits_to_settle():
     with patch("reborn.services.executor.subprocess.Popen") as mock_popen, \
          patch("reborn.services.executor.time.sleep") as mock_sleep:
         executor.execute(OpenAppAction(app_name="notepad.exe"))
-    mock_popen.assert_called_once_with("notepad.exe", shell=True)
+    mock_popen.assert_called_once_with(["notepad.exe"])
     mock_sleep.assert_called_once_with(1.5)
 
 
@@ -71,4 +71,45 @@ def test_execute_raises_execution_error_when_app_launch_fails():
         side_effect=FileNotFoundError("not found"),
     ):
         with pytest.raises(ExecutionError):
-            executor.execute(OpenAppAction(app_name="doesnotexist.exe"))
+            executor.execute(OpenAppAction(app_name="notepad"))
+
+
+def test_open_app_never_uses_a_shell():
+    executor = Executor()
+    with patch("reborn.services.executor.subprocess.Popen") as mock_popen, \
+         patch("reborn.services.executor.time.sleep"):
+        executor.execute(OpenAppAction(app_name="notepad"))
+    assert "shell" not in mock_popen.call_args.kwargs
+
+
+@pytest.mark.parametrize("name", ["Notepad", "NOTEPAD.EXE", "  notepad  "])
+def test_open_app_name_matching_is_case_and_suffix_insensitive(name):
+    executor = Executor()
+    with patch("reborn.services.executor.subprocess.Popen") as mock_popen, \
+         patch("reborn.services.executor.time.sleep"):
+        executor.execute(OpenAppAction(app_name=name))
+    mock_popen.assert_called_once_with(["notepad.exe"])
+
+
+@pytest.mark.parametrize(
+    "name",
+    ["notepad & del important.txt", "cmd.exe", "powershell", "calc | whoami", "../../evil"],
+)
+def test_open_app_rejects_anything_not_on_allowlist(name):
+    executor = Executor()
+    with patch("reborn.services.executor.subprocess.Popen") as mock_popen, \
+         patch("reborn.services.executor.time.sleep") as mock_sleep:
+        with pytest.raises(ExecutionError):
+            executor.execute(OpenAppAction(app_name=name))
+    mock_popen.assert_not_called()
+    mock_sleep.assert_not_called()
+
+
+def test_open_app_supports_custom_allowlist():
+    executor = Executor(allowed_apps={"Chrome": "chrome.exe"})
+    with patch("reborn.services.executor.subprocess.Popen") as mock_popen, \
+         patch("reborn.services.executor.time.sleep"):
+        executor.execute(OpenAppAction(app_name="chrome"))
+        mock_popen.assert_called_once_with(["chrome.exe"])
+        with pytest.raises(ExecutionError):
+            executor.execute(OpenAppAction(app_name="notepad"))
