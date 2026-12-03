@@ -1,8 +1,11 @@
 import json
+import logging
 from datetime import datetime
 from pathlib import Path
 
 from reborn.domain.memory_record import MemoryRecord
+
+logger = logging.getLogger(__name__)
 
 DEFAULT_MEMORY_PATH = Path.home() / ".reborn" / "memory.jsonl"
 
@@ -36,13 +39,18 @@ class JsonMemoryStore:
 
         records: list[MemoryRecord] = []
         with self._path.open("r", encoding="utf-8") as f:
-            for line in f:
+            for line_number, line in enumerate(f, start=1):
                 line = line.strip()
                 if not line:
                     continue
                 try:
                     records.append(self._deserialize(json.loads(line)))
                 except (json.JSONDecodeError, KeyError, TypeError, ValueError):
+                    logger.warning(
+                        "Skipping corrupted memory record at %s line %d",
+                        self._path,
+                        line_number,
+                    )
                     # One corrupted line should not take down every past
                     # memory. Memory is supplementary context, not a
                     # correctness-critical store — skip the bad line and

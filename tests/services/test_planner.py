@@ -158,3 +158,29 @@ def test_plan_includes_objective_in_prompt():
 
     prompt, _ = client.calls[0]
     assert goal.objective in prompt
+
+
+def test_prompt_includes_recent_failures_when_provided():
+    client = FakeReasoningClient(json.dumps({"action": "WAIT", "seconds": 1}))
+    planner = Planner(reasoning_client=client)
+
+    planner.plan(
+        Goal(objective="Open Notepad"),
+        make_world_state(),
+        recent_failures=["Action OpenAppAction(app_name='cmd') could not be executed: not allowed"],
+    )
+
+    prompt, _ = client.calls[0]
+    assert "FAILED" in prompt
+    assert "OpenAppAction(app_name='cmd')" in prompt
+
+
+def test_prompt_has_no_failure_section_when_nothing_failed():
+    client = FakeReasoningClient(json.dumps({"action": "WAIT", "seconds": 1}))
+    planner = Planner(reasoning_client=client)
+
+    planner.plan(Goal(objective="Open Notepad"), make_world_state())
+    planner.plan(Goal(objective="Open Notepad"), make_world_state(), recent_failures=[])
+
+    for prompt, _ in client.calls:
+        assert "FAILED" not in prompt

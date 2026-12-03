@@ -61,8 +61,11 @@ class Planner:
         goal: Goal,
         world_state: WorldState,
         relevant_memories: list[MemoryRecord] | None = None,
+        recent_failures: list[str] | None = None,
     ) -> Action:
-        prompt = self._build_prompt(goal, world_state, relevant_memories or [])
+        prompt = self._build_prompt(
+            goal, world_state, relevant_memories or [], recent_failures or []
+        )
         try:
             raw_response = self._reasoning_client.complete(
                 prompt, image_bytes=world_state.screenshot.image_bytes
@@ -72,7 +75,11 @@ class Planner:
         return self._parse_response(raw_response)
 
     def _build_prompt(
-        self, goal: Goal, world_state: WorldState, relevant_memories: list[MemoryRecord]
+        self,
+        goal: Goal,
+        world_state: WorldState,
+        relevant_memories: list[MemoryRecord],
+        recent_failures: list[str],
     ) -> str:
         window_info = (
             f"Active window: '{world_state.active_window.title}' "
@@ -80,11 +87,23 @@ class Planner:
             if world_state.active_window
             else "Active window: unknown"
         )
+        # Feedback from earlier steps of THIS run that failed mechanically
+        # or couldn't be planned. Empty (and therefore invisible) when
+        # nothing has failed, so the prompt is unchanged in the normal case.
+        failures_block = ""
+        if recent_failures:
+            failures_block = (
+                "Earlier attempts in this run FAILED - do not repeat them; "
+                "choose a different action:\n"
+                + "\n".join(f"- {failure}" for failure in recent_failures)
+                + "\n"
+            )
         return (
             "You are planning the single next action toward a desktop task.\n"
             f"Goal: {goal.objective}\n"
             f"{window_info}\n"
             f"{format_memories_for_prompt(relevant_memories)}\n"
+            f"{failures_block}"
             "The accompanying screenshot shows the current desktop state.\n"
             "Choose exactly ONE next action. Respond ONLY with JSON in one of "
             "these shapes:\n"

@@ -6,6 +6,10 @@ Requires GEMINI_API_KEY to be set in the environment. See README/setup
 notes for how to set it on Windows.
 """
 
+import logging
+import os
+from pathlib import Path
+
 from reborn.domain.goal import Goal
 from reborn.services.agent import Agent, MaxCyclesExceededError
 from reborn.services.execution_error import ExecutionError
@@ -16,6 +20,26 @@ from reborn.services.json_memory_store import JsonMemoryStore
 from reborn.services.memory import Memory
 from reborn.services.perception import Perception
 from reborn.services.planner import Planner, PlanningError
+
+
+def configure_logging() -> None:
+    """
+    Logs to the console and to ~/.reborn/reborn.log. Level comes from the
+    REBORN_LOG_LEVEL environment variable (default INFO; use DEBUG for more).
+    """
+    level = os.environ.get("REBORN_LOG_LEVEL", "INFO").upper()
+    handlers: list[logging.Handler] = [logging.StreamHandler()]
+    try:
+        log_path = Path.home() / ".reborn" / "reborn.log"
+        log_path.parent.mkdir(parents=True, exist_ok=True)
+        handlers.append(logging.FileHandler(log_path, encoding="utf-8"))
+    except OSError:
+        pass  # console logging alone is fine; don't fail startup over a log file
+    logging.basicConfig(
+        level=level,
+        format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+        handlers=handlers,
+    )
 
 
 def build_agent() -> Agent:
@@ -30,10 +54,13 @@ def build_agent() -> Agent:
         max_cycles=25,
         max_evaluation_retries=3,
         memory=memory,
+        max_consecutive_step_failures=3,
+        retry_delay_seconds=1.0,  # backoff: 1s, 2s, ... between retries
     )
 
 
 def main() -> None:
+    configure_logging()
     agent = build_agent()
     goal = Goal(objective="Open Notepad")
 

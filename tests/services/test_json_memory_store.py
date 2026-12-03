@@ -102,3 +102,14 @@ def test_actions_taken_round_trips_as_tuple(tmp_path):
 
     assert loaded.actions_taken == ("action one", "action two")
     assert isinstance(loaded.actions_taken, tuple)
+
+
+def test_corrupted_line_is_skipped_and_logged(tmp_path, caplog):
+    path = tmp_path / "memory.jsonl"
+    path.write_text("this is not json\n", encoding="utf-8")
+
+    with caplog.at_level("WARNING", logger="reborn.services.json_memory_store"):
+        records = JsonMemoryStore(path).load_all()
+
+    assert records == []
+    assert any("line 1" in r.getMessage() for r in caplog.records)

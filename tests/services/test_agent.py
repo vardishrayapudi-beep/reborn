@@ -2,7 +2,7 @@ from datetime import datetime, timezone
 
 import pytest
 
-from reborn.domain.action import WaitAction
+from reborn.domain.action import OpenAppAction, WaitAction
 from reborn.domain.goal import Goal
 from reborn.domain.memory_record import MemoryRecord
 from reborn.domain.world_state import Screenshot, WorldState
@@ -47,9 +47,11 @@ class FakePlanner:
     def __init__(self, responses):
         self._responses = list(responses)
         self.calls = []
+        self.failures_seen = []
 
-    def plan(self, goal, world_state, relevant_memories=None):
+    def plan(self, goal, world_state, relevant_memories=None, recent_failures=None):
         self.calls.append((goal, world_state, relevant_memories))
+        self.failures_seen.append(list(recent_failures or []))
         response = self._responses.pop(0)
         if isinstance(response, Exception):
             raise response
@@ -162,30 +164,32 @@ def test_agent_raises_after_evaluation_retries_exhausted():
     assert len(evaluator.calls) == 3  # exactly the retry budget, no more
 
 
-def test_agent_propagates_planning_error_without_retry():
+def test_agent_raises_planning_error_after_consecutive_failure_cap():
     perception = FakePerception()
-    evaluator = FakeGoalEvaluator([GoalEvaluation(completed=False)])
-    planner = FakePlanner([PlanningError("unplannable")])
+    evaluator = FakeGoalEvaluator([GoalEvaluation(completed=False)] * 3)
+    planner = FakePlanner([PlanningError("unplannable")] * 3)
     executor = FakeExecutor()
 
-    agent = Agent(perception, evaluator, planner, executor)
+    agent = Agent(perception, evaluator, planner, executor)  # default cap: 3
 
     with pytest.raises(PlanningError):
         agent.run(Goal(objective="Open Notepad"))
 
-    assert len(planner.calls) == 1  # no retry attempted
+    assert len(planner.calls) == 3  # exactly the cap, no more
 
 
-def test_agent_propagates_execution_error_without_retry():
+def test_agent_raises_execution_error_after_consecutive_failure_cap():
     perception = FakePerception()
-    evaluator = FakeGoalEvaluator([GoalEvaluation(completed=False)])
-    planner = FakePlanner([WaitAction(seconds=1)])
+    evaluator = FakeGoalEvaluator([GoalEvaluation(completed=False)] * 3)
+    planner = FakePlanner([WaitAction(seconds=1)] * 3)
     executor = FakeExecutor(raise_on_call=ExecutionError("click failed"))
 
     agent = Agent(perception, evaluator, planner, executor)
 
     with pytest.raises(ExecutionError):
         agent.run(Goal(objective="Open Notepad"))
+
+    assert len(planner.calls) == 3
 
 
 # --- Memory integration --------------------------------------------------
@@ -267,8 +271,8 @@ def test_agent_stores_success_record_on_completion():
 
 def test_agent_stores_failure_record_and_still_raises_on_planning_error():
     perception = FakePerception()
-    evaluator = FakeGoalEvaluator([GoalEvaluation(completed=False)])
-    planner = FakePlanner([PlanningError("unplannable")])
+    evaluator = FakeGoalEvaluator([GoalEvaluation(completed=False)] * 3)
+    planner = FakePlanner([PlanningError("unplannable")] * 3)
     executor = FakeExecutor()
     memory = FakeMemory()
 
@@ -347,11 +351,263 @@ def test_agent_memory_write_failure_does_not_mask_original_exception():
             raise IOError("disk full")
 
     perception = FakePerception()
-    evaluator = FakeGoalEvaluator([GoalEvaluation(completed=False)])
-    planner = FakePlanner([PlanningError("unplannable")])
+    evaluator = FakeGoalEvaluator([GoalEvaluation(completed=False)] * 3)
+    planner = FakePlanner([PlanningError("unplannable")] * 3)
     executor = FakeExecutor()
 
     agent = Agent(perception, evaluator, planner, executor, memory=BrokenMemory())
 
     with pytest.raises(PlanningError):  # not IOError — original failure wins
         agent.run(Goal(objective="Open Notepad"))
+
+
+# --- Step-failure recovery -----------------------------------------------
+
+class FlakyExecutor:
+    """Raises/executes according to a script, one entry per call."""
+
+    def __init__(self, script):
+        self._script = list(script)
+        self.executed_actions = []
+
+    def execute(self, action):
+        outcome = self._script.pop(0)
+        if isinstance(outcome, Exception):
+            raise outcome
+        self.executed_actions.append(action)
+
+
+def test_agent_recovers_from_planning_error_and_feeds_it_back_to_planner():
+    action = WaitAction(seconds=1)
+    evaluator = FakeGoalEvaluator([
+        GoalEvaluation(completed=False),
+        GoalEvaluation(completed=False),
+        GoalEvaluation(completed=True, reason="done"),
+    ])
+    planner = FakePlanner([PlanningError("bad json"), action])
+    executor = FakeExecutor()
+
+    agent = Agent(FakePerception(), evaluator, planner, executor)
+    result = agent.run(Goal(objective="Open Notepad"))
+
+    assert result.cycles_run == 3
+    assert executor.executed_actions == [action]
+    assert planner.failures_seen[0] == []
+    assert any("bad json" in f for f in planner.failures_seen[1])
+
+
+def test_agent_recovers_from_execution_error_and_tells_planner_what_failed():
+    bad = OpenAppAction(app_name="cmd")
+    good = OpenAppAction(app_name="notepad")
+    evaluator = FakeGoalEvaluator([
+        GoalEvaluation(completed=False),
+        GoalEvaluation(completed=False),
+        GoalEvaluation(completed=True, reason="done"),
+    ])
+    planner = FakePlanner([bad, good])
+    executor = FlakyExecutor([ExecutionError("not on the allowlist"), None])
+
+    agent = Agent(FakePerception(), evaluator, planner, executor)
+    result = agent.run(Goal(objective="Open Notepad"))
+
+    assert result.cycles_run == 3
+    assert executor.executed_actions == [good]
+    feedback = planner.failures_seen[1]
+    assert len(feedback) == 1
+    assert "cmd" in feedback[0] and "not on the allowlist" in feedback[0]
+
+
+def test_failure_feedback_includes_underlying_cause():
+    try:
+        try:
+            raise FileNotFoundError("no such file")
+        except FileNotFoundError as cause:
+            raise ExecutionError("Failed to execute x") from cause
+    except ExecutionError as exc:
+        error = exc
+
+    evaluator = FakeGoalEvaluator([GoalEvaluation(completed=False)] * 2 + [GoalEvaluation(completed=True)])
+    planner = FakePlanner([WaitAction(seconds=1)] * 2)
+    executor = FlakyExecutor([error, None])
+
+    Agent(FakePerception(), evaluator, planner, executor).run(Goal(objective="g"))
+
+    assert "FileNotFoundError" in planner.failures_seen[1][0]
+
+
+def test_successful_step_resets_consecutive_failure_count():
+    action = WaitAction(seconds=1)
+    err = PlanningError("flaky")
+    # fail, fail, ok, fail, fail, then complete: never 3 in a row, so no raise
+    evaluator = FakeGoalEvaluator([GoalEvaluation(completed=False)] * 5 + [GoalEvaluation(completed=True)])
+    planner = FakePlanner([err, err, action, err, err])
+    executor = FakeExecutor()
+
+    result = Agent(FakePerception(), evaluator, planner, executor).run(Goal(objective="g"))
+
+    assert result.cycles_run == 6
+
+
+def test_earlier_failures_stay_visible_to_planner_after_a_success():
+    action = WaitAction(seconds=1)
+    evaluator = FakeGoalEvaluator([GoalEvaluation(completed=False)] * 3 + [GoalEvaluation(completed=True)])
+    planner = FakePlanner([PlanningError("first problem"), action, action])
+    executor = FakeExecutor()
+
+    Agent(FakePerception(), evaluator, planner, executor).run(Goal(objective="g"))
+
+    # third plan() call happens after a success but still sees the old failure
+    assert any("first problem" in f for f in planner.failures_seen[2])
+
+
+def test_step_failures_still_count_toward_max_cycles():
+    evaluator = FakeGoalEvaluator([GoalEvaluation(completed=False)] * 3)
+    planner = FakePlanner([PlanningError("x")] * 3)
+    agent = Agent(
+        FakePerception(), evaluator, planner, FakeExecutor(),
+        max_cycles=3, max_consecutive_step_failures=10,
+    )
+
+    with pytest.raises(MaxCyclesExceededError):
+        agent.run(Goal(objective="g"))
+
+
+def test_failed_execution_is_recorded_in_memory_actions():
+    action = WaitAction(seconds=1)
+    evaluator = FakeGoalEvaluator([GoalEvaluation(completed=False)] * 2 + [GoalEvaluation(completed=True)])
+    planner = FakePlanner([action, action])
+    executor = FlakyExecutor([ExecutionError("boom"), None])
+    memory = FakeMemory()
+
+    Agent(FakePerception(), evaluator, planner, executor, memory=memory).run(Goal(objective="g"))
+
+    assert memory.stored_records[0].actions_taken == (f"{action!r} [FAILED]", repr(action))
+
+
+def test_long_failure_text_is_truncated():
+    evaluator = FakeGoalEvaluator([GoalEvaluation(completed=False)] * 2 + [GoalEvaluation(completed=True)])
+    planner = FakePlanner([PlanningError("x" * 5000), WaitAction(seconds=1)])
+
+    Agent(FakePerception(), evaluator, planner, FakeExecutor()).run(Goal(objective="g"))
+
+    assert len(planner.failures_seen[1][0]) <= 300
+
+
+def test_failure_reason_stored_in_memory_is_truncated():
+    evaluator = FakeGoalEvaluator([GoalEvaluation(completed=False)])
+    planner = FakePlanner([PlanningError("y" * 5000)])
+    memory = FakeMemory()
+    agent = Agent(
+        FakePerception(), evaluator, planner, FakeExecutor(),
+        memory=memory, max_consecutive_step_failures=1,
+    )
+
+    with pytest.raises(PlanningError):
+        agent.run(Goal(objective="g"))
+
+    assert len(memory.stored_records[0].reason) <= 300
+
+
+# --- Backoff -------------------------------------------------------------
+
+def test_evaluation_retries_back_off_exponentially_without_sleeping_after_last():
+    sleeps = []
+    evaluator = FakeGoalEvaluator([GoalEvaluationError("bad")] * 3)
+    agent = Agent(
+        FakePerception(), evaluator, FakePlanner([]), FakeExecutor(),
+        max_evaluation_retries=3, retry_delay_seconds=1.0, sleep=sleeps.append,
+    )
+
+    with pytest.raises(GoalEvaluationError):
+        agent.run(Goal(objective="g"))
+
+    assert sleeps == [1.0, 2.0]
+
+
+def test_step_failures_back_off_exponentially_and_not_before_raising():
+    sleeps = []
+    evaluator = FakeGoalEvaluator([GoalEvaluation(completed=False)] * 3)
+    planner = FakePlanner([PlanningError("x")] * 3)
+    agent = Agent(
+        FakePerception(), evaluator, planner, FakeExecutor(),
+        retry_delay_seconds=0.5, sleep=sleeps.append,
+    )
+
+    with pytest.raises(PlanningError):
+        agent.run(Goal(objective="g"))
+
+    assert sleeps == [0.5, 1.0]
+
+
+def test_no_sleep_when_retry_delay_is_zero():
+    sleeps = []
+    evaluator = FakeGoalEvaluator([GoalEvaluationError("bad"), GoalEvaluation(completed=True)])
+    agent = Agent(
+        FakePerception(), evaluator, FakePlanner([]), FakeExecutor(),
+        retry_delay_seconds=0.0, sleep=sleeps.append,
+    )
+
+    agent.run(Goal(objective="g"))
+
+    assert sleeps == []
+
+
+# --- Constructor validation ----------------------------------------------
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {"max_cycles": 0},
+        {"max_evaluation_retries": 0},
+        {"max_consecutive_step_failures": 0},
+        {"retry_delay_seconds": -1},
+    ],
+)
+def test_agent_rejects_invalid_limits(kwargs):
+    with pytest.raises(ValueError):
+        Agent(FakePerception(), FakeGoalEvaluator([]), FakePlanner([]), FakeExecutor(), **kwargs)
+
+
+# --- Logging -------------------------------------------------------------
+
+def test_agent_logs_step_failure_as_warning(caplog):
+    evaluator = FakeGoalEvaluator([GoalEvaluation(completed=False)] * 2 + [GoalEvaluation(completed=True)])
+    planner = FakePlanner([PlanningError("bad json"), WaitAction(seconds=1)])
+
+    with caplog.at_level("INFO", logger="reborn.services.agent"):
+        Agent(FakePerception(), evaluator, planner, FakeExecutor()).run(Goal(objective="g"))
+
+    warnings = [r for r in caplog.records if r.levelname == "WARNING"]
+    assert any("bad json" in r.getMessage() for r in warnings)
+
+
+def test_agent_logs_failed_run_as_error(caplog):
+    evaluator = FakeGoalEvaluator([GoalEvaluation(completed=False)])
+    planner = FakePlanner([PlanningError("nope")])
+    agent = Agent(
+        FakePerception(), evaluator, planner, FakeExecutor(), max_consecutive_step_failures=1
+    )
+
+    with caplog.at_level("INFO", logger="reborn.services.agent"):
+        with pytest.raises(PlanningError):
+            agent.run(Goal(objective="g"))
+
+    assert any(r.levelname == "ERROR" and "Run failed" in r.getMessage() for r in caplog.records)
+
+
+def test_memory_write_failure_is_logged_not_silent(caplog):
+    class BrokenMemory:
+        def retrieve_relevant(self, goal, limit=5):
+            return []
+
+        def store(self, record):
+            raise IOError("disk full")
+
+    evaluator = FakeGoalEvaluator([GoalEvaluation(completed=True, reason="done")])
+
+    with caplog.at_level("ERROR", logger="reborn.services.agent"):
+        Agent(
+            FakePerception(), evaluator, FakePlanner([]), FakeExecutor(), memory=BrokenMemory()
+        ).run(Goal(objective="g"))
+
+    assert any("Failed to write memory" in r.getMessage() for r in caplog.records)
