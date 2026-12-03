@@ -2,15 +2,20 @@
 Wires the full REBORN pipeline together and runs one Goal to
 completion (or failure).
 
-Requires GEMINI_API_KEY to be set in the environment. See README/setup
-notes for how to set it on Windows.
+Usage:
+    python main.py "Open Notepad"
+    python main.py            # prompts for a goal
+
+Requires GEMINI_API_KEY to be set in the environment. See README.md for
+setup steps on Windows.
 """
 
 import logging
 import os
+import sys
 from pathlib import Path
 
-from reborn.domain.goal import Goal
+from reborn.cli import parse_goal
 from reborn.services.agent import Agent, MaxCyclesExceededError
 from reborn.services.execution_error import ExecutionError
 from reborn.services.executor import Executor
@@ -59,19 +64,27 @@ def build_agent() -> Agent:
     )
 
 
-def main() -> None:
+def main(argv: list[str] | None = None) -> int:
     configure_logging()
+
+    try:
+        goal = parse_goal(sys.argv[1:] if argv is None else argv)
+    except (ValueError, EOFError):
+        print("No goal given. Example: python main.py \"Open Notepad\"")
+        return 2
+
     agent = build_agent()
-    goal = Goal(objective="Open Notepad")
 
     try:
         result = agent.run(goal)
         print(f"Goal completed in {result.cycles_run} cycles. Reason: {result.reason}")
+        return 0
     except MaxCyclesExceededError as exc:
         print(f"Agent gave up: {exc}")
     except (GoalEvaluationError, PlanningError, ExecutionError) as exc:
         print(f"Run failed: {type(exc).__name__}: {exc}")
+    return 1
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())
