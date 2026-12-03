@@ -1,5 +1,6 @@
 import subprocess
 import time
+from collections.abc import Mapping
 
 import pyautogui
 
@@ -10,6 +11,11 @@ from reborn.domain.action import (
     PressKeyAction,
     TypeAction,
     WaitAction,
+)
+from reborn.services.app_allowlist import (
+    DEFAULT_ALLOWED_APPS,
+    normalize_allowlist,
+    resolve_app,
 )
 from reborn.services.execution_error import ExecutionError
 
@@ -26,8 +32,15 @@ class Executor:
     carried out," not "the goal moved closer to completion."
     """
 
-    def __init__(self, app_launch_settle_seconds: float = 1.5) -> None:
+    def __init__(
+        self,
+        app_launch_settle_seconds: float = 1.5,
+        allowed_apps: Mapping[str, str] | None = None,
+    ) -> None:
         self._app_launch_settle_seconds = app_launch_settle_seconds
+        self._allowed_apps = normalize_allowlist(
+            DEFAULT_ALLOWED_APPS if allowed_apps is None else allowed_apps
+        )
 
     def execute(self, action: Action) -> None:
         try:
@@ -60,7 +73,13 @@ class Executor:
             pyautogui.press(keys[0])
 
     def _open_app(self, app_name: str) -> None:
-        subprocess.Popen(app_name, shell=True)
+        # Security: app_name comes from an LLM reading an untrusted screen.
+        # It is resolved against an allowlist and launched as an argument
+        # list with no shell, so it can never be interpreted as a command
+        # line (no '&', '|', or '>' tricks). Unknown apps raise
+        # ExecutionError before anything is launched.
+        executable = resolve_app(app_name, self._allowed_apps)
+        subprocess.Popen([executable])
         # Popen returns as soon as the OS accepts the launch request,
         # not once the application has actually started and its window
         # exists. Without this, the very next Perception cycle can

@@ -1,0 +1,201 @@
+diff --git a/reborn/services/app_allowlist.py b/reborn/services/app_allowlist.py
+new file mode 100644
+index 0000000..6f20cae
+--- /dev/null
++++ b/reborn/services/app_allowlist.py
+@@ -0,0 +1,50 @@
++from collections.abc import Mapping
++
++from reborn.services.execution_error import ExecutionError
++
++# Friendly name (what the Planner/LLM may say) -> executable actually launched.
++# Keys are lowercase with no ".exe" suffix; see normalize_app_name().
++#
++# This is deliberately a short, explicit allowlist. The app name comes from
++# an LLM that is looking at an untrusted screen, so it must never be handed
++# to a shell or used as an arbitrary command. To allow more apps, pass your
++# own mapping to Executor(allowed_apps=...).
++DEFAULT_ALLOWED_APPS: dict[str, str] = {
++    "notepad": "notepad.exe",
++    "calculator": "calc.exe",
++    "calc": "calc.exe",
++    "paint": "mspaint.exe",
++    "mspaint": "mspaint.exe",
++    "file explorer": "explorer.exe",
++    "explorer": "explorer.exe",
++}
++
++
++def normalize_app_name(name: str) -> str:
++    """Lowercases, trims, and strips a trailing '.exe' so 'Notepad.EXE' == 'notepad'."""
++    key = name.strip().lower()
++    if key.endswith(".exe"):
++        key = key[: -len(".exe")]
++    return key
++
++
++def normalize_allowlist(allowed: Mapping[str, str]) -> dict[str, str]:
++    return {normalize_app_name(name): exe for name, exe in allowed.items()}
++
++
++def resolve_app(app_name: str, allowed: Mapping[str, str]) -> str:
++    """
++    Returns the executable for an allowlisted app name.
++
++    `allowed` must already be normalized (see normalize_allowlist).
++    Raises ExecutionError for anything not on the list - including
++    shell-injection attempts like 'notepad & del x', which can never
++    match a key.
++    """
++    try:
++        return allowed[normalize_app_name(app_name)]
++    except KeyError:
++        raise ExecutionError(
++            f"App {app_name!r} is not on the allowlist. "
++            f"Allowed: {', '.join(sorted(allowed))}"
++        ) from None
+diff --git a/reborn/services/executor.py b/reborn/services/executor.py
+index af1d7c4..0e161ad 100644
+--- a/reborn/services/executor.py
++++ b/reborn/services/executor.py
+@@ -1,5 +1,6 @@
+ import subprocess
+ import time
++from collections.abc import Mapping
+ 
+ import pyautogui
+ 
+@@ -11,6 +12,11 @@ from reborn.domain.action import (
+     TypeAction,
+     WaitAction,
+ )
++from reborn.services.app_allowlist import (
++    DEFAULT_ALLOWED_APPS,
++    normalize_allowlist,
++    resolve_app,
++)
+ from reborn.services.execution_error import ExecutionError
+ 
+ __all__ = ["Executor", "ExecutionError"]
+@@ -26,8 +32,15 @@ class Executor:
+     carried out," not "the goal moved closer to completion."
+     """
+ 
+-    def __init__(self, app_launch_settle_seconds: float = 1.5) -> None:
++    def __init__(
++        self,
++        app_launch_settle_seconds: float = 1.5,
++        allowed_apps: Mapping[str, str] | None = None,
++    ) -> None:
+         self._app_launch_settle_seconds = app_launch_settle_seconds
++        self._allowed_apps = normalize_allowlist(
++            DEFAULT_ALLOWED_APPS if allowed_apps is None else allowed_apps
++        )
+ 
+     def execute(self, action: Action) -> None:
+         try:
+@@ -60,7 +73,13 @@ class Executor:
+             pyautogui.press(keys[0])
+ 
+     def _open_app(self, app_name: str) -> None:
+-        subprocess.Popen(app_name, shell=True)
++        # Security: app_name comes from an LLM reading an untrusted screen.
++        # It is resolved against an allowlist and launched as an argument
++        # list with no shell, so it can never be interpreted as a command
++        # line (no '&', '|', or '>' tricks). Unknown apps raise
++        # ExecutionError before anything is launched.
++        executable = resolve_app(app_name, self._allowed_apps)
++        subprocess.Popen([executable])
+         # Popen returns as soon as the OS accepts the launch request,
+         # not once the application has actually started and its window
+         # exists. Without this, the very next Perception cycle can
+diff --git a/tests/services/test_app_allowlist.py b/tests/services/test_app_allowlist.py
+new file mode 100644
+index 0000000..8e95d4d
+--- /dev/null
++++ b/tests/services/test_app_allowlist.py
+@@ -0,0 +1,24 @@
++import pytest
++
++from reborn.services.app_allowlist import (
++    DEFAULT_ALLOWED_APPS,
++    normalize_allowlist,
++    normalize_app_name,
++    resolve_app,
++)
++from reborn.services.execution_error import ExecutionError
++
++
++def test_normalize_app_name_lowercases_trims_and_strips_exe():
++    assert normalize_app_name("  Notepad.EXE ") == "notepad"
++
++
++def test_resolve_app_returns_executable_for_allowed_name():
++    allowed = normalize_allowlist(DEFAULT_ALLOWED_APPS)
++    assert resolve_app("Calculator", allowed) == "calc.exe"
++
++
++def test_resolve_app_raises_for_unknown_name_and_lists_allowed():
++    allowed = normalize_allowlist(DEFAULT_ALLOWED_APPS)
++    with pytest.raises(ExecutionError, match="not on the allowlist"):
++        resolve_app("cmd", allowed)
+diff --git a/tests/services/test_executor.py b/tests/services/test_executor.py
+index e6d3fb8..1315241 100644
+--- a/tests/services/test_executor.py
++++ b/tests/services/test_executor.py
+@@ -46,7 +46,7 @@ def test_execute_open_app_action_launches_subprocess_and_waits_to_settle():
+     with patch("reborn.services.executor.subprocess.Popen") as mock_popen, \
+          patch("reborn.services.executor.time.sleep") as mock_sleep:
+         executor.execute(OpenAppAction(app_name="notepad.exe"))
+-    mock_popen.assert_called_once_with("notepad.exe", shell=True)
++    mock_popen.assert_called_once_with(["notepad.exe"])
+     mock_sleep.assert_called_once_with(1.5)
+ 
+ 
+@@ -71,4 +71,45 @@ def test_execute_raises_execution_error_when_app_launch_fails():
+         side_effect=FileNotFoundError("not found"),
+     ):
+         with pytest.raises(ExecutionError):
+-            executor.execute(OpenAppAction(app_name="doesnotexist.exe"))
++            executor.execute(OpenAppAction(app_name="notepad"))
++
++
++def test_open_app_never_uses_a_shell():
++    executor = Executor()
++    with patch("reborn.services.executor.subprocess.Popen") as mock_popen, \
++         patch("reborn.services.executor.time.sleep"):
++        executor.execute(OpenAppAction(app_name="notepad"))
++    assert "shell" not in mock_popen.call_args.kwargs
++
++
++@pytest.mark.parametrize("name", ["Notepad", "NOTEPAD.EXE", "  notepad  "])
++def test_open_app_name_matching_is_case_and_suffix_insensitive(name):
++    executor = Executor()
++    with patch("reborn.services.executor.subprocess.Popen") as mock_popen, \
++         patch("reborn.services.executor.time.sleep"):
++        executor.execute(OpenAppAction(app_name=name))
++    mock_popen.assert_called_once_with(["notepad.exe"])
++
++
++@pytest.mark.parametrize(
++    "name",
++    ["notepad & del important.txt", "cmd.exe", "powershell", "calc | whoami", "../../evil"],
++)
++def test_open_app_rejects_anything_not_on_allowlist(name):
++    executor = Executor()
++    with patch("reborn.services.executor.subprocess.Popen") as mock_popen, \
++         patch("reborn.services.executor.time.sleep") as mock_sleep:
++        with pytest.raises(ExecutionError):
++            executor.execute(OpenAppAction(app_name=name))
++    mock_popen.assert_not_called()
++    mock_sleep.assert_not_called()
++
++
++def test_open_app_supports_custom_allowlist():
++    executor = Executor(allowed_apps={"Chrome": "chrome.exe"})
++    with patch("reborn.services.executor.subprocess.Popen") as mock_popen, \
++         patch("reborn.services.executor.time.sleep"):
++        executor.execute(OpenAppAction(app_name="chrome"))
++        mock_popen.assert_called_once_with(["chrome.exe"])
++        with pytest.raises(ExecutionError):
++            executor.execute(OpenAppAction(app_name="notepad"))
