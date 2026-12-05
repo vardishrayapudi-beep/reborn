@@ -119,6 +119,12 @@ executor=Executor(allowed_apps={
 Passing `allowed_apps` replaces the default list, so include every app you
 want.
 
+## Architecture
+
+See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) ([PDF](docs/REBORN_Architecture.pdf)) for how
+the agent is built today and the proposed hybrid perception design (Windows UI
+Automation first, screenshot vision as fallback).
+
 ## Project layout
 
 ```
