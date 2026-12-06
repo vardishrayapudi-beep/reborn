@@ -19,6 +19,7 @@ from reborn.domain.action import (
 from reborn.services.app_allowlist import (
     DEFAULT_ALLOWED_APPS,
     normalize_allowlist,
+    normalize_app_name,
     resolve_app,
 )
 from reborn.services.execution_error import ExecutionError
@@ -47,6 +48,12 @@ class Executor:
         self._allowed_apps = normalize_allowlist(
             DEFAULT_ALLOWED_APPS if allowed_apps is None else allowed_apps
         )
+
+    def can_launch(self, app_name: str) -> bool:
+        """True if OpenAppAction(app_name) is allowed to run. StrategyCatalog uses
+        this so it never offers a route (least of all an irreversible install)
+        whose launch step the allowlist would then refuse."""
+        return normalize_app_name(app_name) in self._allowed_apps
 
     def execute(self, action: Action) -> None:
         try:

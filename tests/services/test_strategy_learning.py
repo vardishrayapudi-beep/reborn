@@ -128,3 +128,30 @@ def test_repeated_failures_lower_a_routes_estimate_in_the_catalog():
     after = {s.name: s for s in StrategyCatalog(stats=StrategyStats(history)).build(target)}["launch_local"]
     assert after.p_success < before.p_success - 0.3
     assert after.p_success >= 0.02  # never exactly zero
+
+
+def test_catalog_offers_no_launch_or_install_route_for_an_app_that_cannot_be_launched():
+    target = Target("Mystery", web_url="https://example.com", winget_id="Pub.Mystery")
+    names = {s.name for s in StrategyCatalog(can_launch=lambda name: False).build(target)}
+    assert names == {"reuse_open", "web_equivalent"}  # no launch, and no install it could not follow
+
+
+def test_catalog_keeps_every_route_for_a_launchable_app_and_when_no_check_is_given():
+    target = Target("Demo App", web_url="https://example.com", winget_id="A.B")
+    everything = {"reuse_open", "launch_local", "web_equivalent", "install"}
+    assert {s.name for s in StrategyCatalog(can_launch=lambda name: True).build(target)} == everything
+    assert {s.name for s in StrategyCatalog().build(target)} == everything
+
+
+def test_can_launch_receives_the_apps_name():
+    seen = []
+    StrategyCatalog(can_launch=lambda name: seen.append(name) or True).build(Target("Demo App"))
+    assert seen == ["Demo App"]
+
+
+def test_corrupt_outcome_lines_are_logged_not_silent(tmp_path, caplog):
+    path = tmp_path / "outcomes.jsonl"
+    path.write_text("{not json}\n", encoding="utf-8")
+    with caplog.at_level("WARNING", logger="reborn.services.strategy_stats"):
+        assert StrategyOutcomeStore(path).load_all() == []
+    assert any("line 1" in r.getMessage() for r in caplog.records)

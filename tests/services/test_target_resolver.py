@@ -98,3 +98,26 @@ def test_prompt_demands_json_and_forbids_guessing():
     TargetResolver(client).resolve(GOAL)
     assert "Respond ONLY with JSON" in client.prompts[0]
     assert "Never guess" in client.prompts[0]
+
+
+def test_registry_reads_executables_and_exposes_them_as_allowed_apps(tmp_path):
+    path = tmp_path / "targets.json"
+    path.write_text(json.dumps({
+        "spotify": {"app_name": "Spotify", "executable": "C:\\Apps\\Spotify\\spotify.exe"},
+        "plain": {"app_name": "Plain Tool"},
+        "evil": {"app_name": "Evil", "executable": "x.exe & del y"},
+    }), encoding="utf-8")
+    registry = TargetRegistry.from_json(path)
+    assert registry.allowed_apps() == {"Spotify": "C:\\Apps\\Spotify\\spotify.exe"}
+    assert registry.lookup("evil") is None  # an invalid executable invalidates that entry
+
+
+def test_a_model_can_never_supply_an_executable_even_when_suggestions_are_trusted():
+    client = CannedClient(reply(executable="evil.exe", window_hint="Demo"))
+    target = TargetResolver(client, trust_model_suggestions=True).resolve(GOAL)
+    assert target is not None and target.executable is None
+
+
+def test_a_too_short_model_window_hint_is_dropped_but_the_target_survives():
+    target = TargetResolver(CannedClient(reply(window_hint="e"))).resolve(GOAL)
+    assert target is not None and target.window_hint is None

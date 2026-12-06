@@ -162,3 +162,18 @@ def test_open_app_for_an_unlisted_app_is_an_execution_error_so_the_engine_can_fa
     with pytest.raises(ExecutionError, match="allowlist"):
         Executor(app_launch_settle_seconds=0).execute(OpenAppAction("Demo App"))
     assert launched == []
+
+
+def test_can_launch_reflects_the_allowlist():
+    executor = Executor(allowed_apps={"Spotify": "C:\\Apps\\spotify.exe"})
+    assert executor.can_launch("spotify") and executor.can_launch("  SPOTIFY.exe ")
+    assert not executor.can_launch("notepad")  # a custom list replaces the defaults
+
+
+def test_a_registry_app_launches_through_its_executable_path_without_a_shell(monkeypatch):
+    launched = []
+    monkeypatch.setattr(subprocess, "Popen", lambda cmd, **kw: launched.append((cmd, kw)))
+    monkeypatch.setattr("reborn.services.executor.time.sleep", lambda s: None)
+    executor = Executor(allowed_apps={"Spotify": "C:\\Program Files\\Spotify\\spotify.exe"})
+    executor.execute(OpenAppAction("Spotify"))
+    assert launched == [(["C:\\Program Files\\Spotify\\spotify.exe"], {})]

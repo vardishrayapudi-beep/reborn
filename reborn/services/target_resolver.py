@@ -23,8 +23,11 @@ class TargetRegistry:
         {"example app": {"app_name": "Example App",
                          "web_url": "https://app.example.com",
                          "winget_id": "Publisher.Package",
-                         "window_hint": "Example"}}
-    Find real package ids with `winget search <name>`. Invalid entries are
+                         "window_hint": "Example",
+                         "executable": "C:\\\\Program Files\\\\Example\\\\example.exe"}}
+    Find real package ids with `winget search <name>`. "executable" is a bare
+    '*.exe' name or an absolute path; it is what lets REBORN launch an app that
+    is not one of the built-in ones (see allowed_apps). Invalid entries are
     skipped, not fatal.
     """
 
@@ -50,6 +53,7 @@ class TargetRegistry:
                     web_url=entry.get("web_url"),
                     winget_id=entry.get("winget_id"),
                     window_hint=entry.get("window_hint"),
+                    executable=entry.get("executable"),
                 )
             except (KeyError, TypeError, ValueError, AttributeError):
                 logger.warning("Skipping invalid registry entry %r", key)
@@ -57,6 +61,11 @@ class TargetRegistry:
 
     def lookup(self, app_name: str) -> Target | None:
         return self._targets.get(app_name.strip().lower())
+
+    def allowed_apps(self) -> dict[str, str]:
+        """app name -> executable for every entry that has one. Merge this into
+        the Executor's allowlist so curated apps can be launched."""
+        return {t.app_name: t.executable for t in self._targets.values() if t.executable}
 
 
 class TargetResolver:

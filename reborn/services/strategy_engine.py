@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -20,6 +21,8 @@ if TYPE_CHECKING:
     from reborn.services.confirmation import ConfirmationGate
     from reborn.services.executor import Executor
     from reborn.services.perception import Perception
+
+logger = logging.getLogger(__name__)
 
 
 class TargetUnavailableError(Exception):
@@ -103,6 +106,7 @@ class StrategyEngine:
                 declined=declined,
                 allow_irreversible=self._gate is not None,
             )
+            logger.info("Strategy decision: %s", decision.reason)
             if decision.strategy is None:
                 return AcquisitionResult(
                     acquired=False,
@@ -112,6 +116,7 @@ class StrategyEngine:
 
             strategy = decision.strategy
             if strategy.irreversible and not (self._gate and self._gate.confirm(strategy, goal)):
+                logger.info("Irreversible strategy %s was not approved", strategy.name)
                 declined.add(strategy.name)
                 continue
 
@@ -160,8 +165,8 @@ class StrategyEngine:
             )
         except Exception:
             # Learning is best-effort, like Memory: a disk error must never
-            # change the outcome of the run itself.
-            pass
+            # change the outcome of the run itself. It is logged, not silent.
+            logger.warning("Could not record strategy outcome", exc_info=True)
 
     @staticmethod
     def _explain_failure(target: Target, attempts: list[AttemptRecord], why: str) -> str:

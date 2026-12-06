@@ -15,7 +15,18 @@ MAX_URL_LENGTH = 2048
 
 # Letters, digits, space, dot, underscore, dash. Deliberately excludes every
 # shell metacharacter (& | ; < > ^ % " ' ` $ ( ) and path separators).
-_APP_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9 ._\-]{0,63}")
+# Must start and end with a non-space character ("Notepad " is rejected).
+_APP_NAME = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9 ._\-]{0,62}[A-Za-z0-9._\-])?")
+
+# A bare executable file name ("spotify.exe") or an absolute Windows path to
+# one. Used only for curated registry entries; never taken from a model.
+_EXECUTABLE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._\-]{0,63}\.exe", re.IGNORECASE)
+_EXECUTABLE_PATH = re.compile(
+    r"[A-Za-z]:\\(?:[A-Za-z0-9 ._()\-]+\\)*[A-Za-z0-9][A-Za-z0-9 ._()\-]*\.exe",
+    re.IGNORECASE,
+)
+
+MIN_WINDOW_TERM_LENGTH = 3  # shorter text matches almost any window title
 
 # winget package identifiers look like "Publisher.Package" (one or more dots).
 _WINGET_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_\-]*(?:\.[A-Za-z0-9_\-]+)+")
@@ -30,8 +41,21 @@ def is_valid_winget_id(value: str) -> bool:
 
 
 def is_valid_window_hint(value: str) -> bool:
-    """Free text used only for case-insensitive substring matching."""
-    return 0 < len(value.strip()) <= 64 and value.isprintable()
+    """Free text used only for matching window titles; too-short text is rejected
+    because it would match nearly every window."""
+    return MIN_WINDOW_TERM_LENGTH <= len(value.strip()) <= 64 and value.isprintable()
+
+
+def is_valid_executable(value: str) -> bool:
+    """
+    A bare '*.exe' file name or an absolute path like
+    'C:\\Program Files\\App\\app.exe'. No '..', no shell metacharacters,
+    no quotes. The executor launches it as a single argument-list entry,
+    never through a shell.
+    """
+    if len(value) > 260 or ".." in value:
+        return False
+    return bool(_EXECUTABLE_NAME.fullmatch(value) or _EXECUTABLE_PATH.fullmatch(value))
 
 
 def is_safe_https_url(value: str) -> bool:

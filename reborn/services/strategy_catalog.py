@@ -1,6 +1,6 @@
 import math
 from dataclasses import dataclass
-from typing import Mapping
+from typing import Callable, Mapping
 
 from reborn.domain.action import (
     FocusWindowAction,
@@ -52,6 +52,11 @@ class StrategyCatalog:
     Route availability follows the Target: no web_url means no web route,
     no winget_id means no install route. Estimates come from the priors,
     replaced by learned values when StrategyStats has history.
+
+    If `can_launch` is given (Executor.can_launch), apps it refuses get no
+    launch route and no install route: a launch that is certain to be refused
+    would only pollute the learned statistics, and an install that cannot be
+    followed by a launch would change the machine for nothing.
     """
 
     def __init__(
@@ -59,28 +64,32 @@ class StrategyCatalog:
         conditions: Mapping[str, float] = DEFAULT_CONDITIONS,
         priors: Mapping[StrategyKind, StrategyPrior] = DEFAULT_PRIORS,
         stats: StrategyStats | None = None,
+        can_launch: Callable[[str], bool] | None = None,
     ) -> None:
         self._conditions = dict(conditions)
         self._priors = dict(priors)
         self._stats = stats
+        self._can_launch = can_launch
 
     @property
     def conditions(self) -> dict[str, float]:
         return dict(self._conditions)
 
     def build(self, target: Target) -> list[Strategy]:
+        launchable = self._can_launch is None or self._can_launch(target.app_name)
         strategies = [
             self._make(StrategyKind.REUSE_OPEN, target,
                        (FocusWindowAction(target.window_term), WaitAction(0.5))),
-            self._make(StrategyKind.LAUNCH_LOCAL, target,
-                       (OpenAppAction(target.app_name),)),
         ]
+        if launchable:
+            strategies.append(self._make(StrategyKind.LAUNCH_LOCAL, target,
+                                         (OpenAppAction(target.app_name),)))
         if target.web_url:
             strategies.append(self._make(
                 StrategyKind.WEB_EQUIVALENT, target,
                 (OpenUrlAction(target.web_url), WaitAction(4.0)),
             ))
-        if target.winget_id:
+        if target.winget_id and launchable:
             strategies.append(self._make(
                 StrategyKind.INSTALL, target,
                 (InstallAppAction(target.winget_id), OpenAppAction(target.app_name)),

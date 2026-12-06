@@ -1,10 +1,13 @@
 import json
+import logging
 from collections import defaultdict
 from datetime import datetime
 from pathlib import Path
 from typing import Iterable
 
 from reborn.domain.strategy import StrategyKind, StrategyOutcome
+
+logger = logging.getLogger(__name__)
 
 DEFAULT_OUTCOME_PATH = Path.home() / ".reborn" / "strategy_outcomes.jsonl"
 
@@ -33,13 +36,16 @@ class StrategyOutcomeStore:
             return []
         outcomes: list[StrategyOutcome] = []
         with self._path.open("r", encoding="utf-8") as f:
-            for line in f:
+            for line_number, line in enumerate(f, start=1):
                 line = line.strip()
                 if not line:
                     continue
                 try:
                     outcomes.append(self._deserialize(json.loads(line)))
                 except (json.JSONDecodeError, KeyError, TypeError, ValueError):
+                    logger.warning(
+                        "Skipping corrupted strategy outcome at %s line %d", self._path, line_number
+                    )
                     continue
         return outcomes
 

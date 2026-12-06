@@ -269,3 +269,37 @@ def test_agent_constructor_guards():
         Agent(None, None, None, None, target_resolver=FakeResolver(None))
     with pytest.raises(ValueError, match="at least 1"):
         Agent(None, None, None, None, max_evaluation_retries=0)
+
+
+def test_install_is_never_offered_or_asked_about_when_the_app_could_not_be_launched_afterwards(tmp_path):
+    from reborn.services.strategy_catalog import StrategyCatalog
+
+    gate = Gate(True)
+    perception = FakePerception(FakeDesktop())
+    executor = FakeExecutor(perception.desktop, {FocusWindowAction: fail, OpenUrlAction: fail})
+    engine = StrategyEngine(
+        perception, executor,
+        StrategySelector(DEFAULT_CONDITIONS, SimulationConfig(trials=500, seed=1)),
+        catalog_provider=lambda: StrategyCatalog(can_launch=lambda name: False),
+        confirmation_gate=gate,
+    )
+    result = engine.acquire(GOAL, FULL)
+    assert not result.acquired
+    assert gate.asked == []  # the human is not even asked
+    assert not any(isinstance(a, (InstallAppAction, OpenAppAction)) for a in executor.executed)
+    assert {a.strategy for a in result.attempts} <= {"reuse_open", "web_equivalent"}
+
+
+def test_outcome_store_failure_is_logged_not_silent(tmp_path, caplog):
+    class BrokenStore:
+        def append(self, _):
+            raise OSError("disk full")
+
+    perception = FakePerception(FakeDesktop())
+    executor = FakeExecutor(perception.desktop, {OpenAppAction: show_demo})
+    engine = StrategyEngine(perception, executor,
+                            StrategySelector(DEFAULT_CONDITIONS, SimulationConfig(trials=500, seed=1)),
+                            outcome_store=BrokenStore())
+    with caplog.at_level("WARNING", logger="reborn.services.strategy_engine"):
+        assert engine.acquire(GOAL, LOCAL_ONLY).acquired
+    assert any("Could not record" in r.getMessage() for r in caplog.records)

@@ -5,7 +5,9 @@ from reborn.domain.target import Target
 from reborn.domain.validation import (
     is_safe_https_url,
     is_valid_app_name,
+    is_valid_executable,
     is_valid_winget_id,
+    is_valid_window_hint,
 )
 from reborn.domain.world_state import ActiveWindow
 
@@ -93,3 +95,70 @@ def test_window_hint_overrides_app_name_for_matching():
     assert target.matches(ActiveWindow(title="Product - Home", process_name="p.exe"))
     # the hint, not the full app name, is what gets matched
     assert not target.matches(ActiveWindow(title="Some Long Name", process_name="p.exe"))
+
+
+# --- window matching: false positives found in review ----------------------
+
+
+def w(title, process="x.exe"):
+    return ActiveWindow(title=title, process_name=process)
+
+
+def test_terms_too_short_to_recognise_a_window_are_rejected():
+    with pytest.raises(ValueError, match="too short"):
+        Target(app_name="A")
+    with pytest.raises(ValueError, match="too short"):
+        Target(app_name="Ok")
+    assert Target(app_name="Ok", window_hint="Okular")  # a longer hint rescues a short name
+    assert not is_valid_window_hint("ab")
+
+
+def test_title_must_contain_the_term_as_a_whole_word():
+    target = Target("Notepad")
+    assert target.matches(w("Untitled - Notepad"))
+    assert not target.matches(w("notepad_notes.py - Visual Studio Code", "Code.exe"))
+    assert not target.matches(w("Pad of Notes"))
+
+
+def test_a_terminal_echoing_the_goal_does_not_count_as_the_app():
+    target = Target("Notepad")
+    for process in ("WindowsTerminal.exe", "cmd.exe", "powershell.exe", "pwsh.exe", "conhost.exe"):
+        assert not target.matches(w("python main.py Open Notepad", process))
+
+
+def test_a_terminal_app_is_still_found_by_its_process_name():
+    assert Target("Windows Terminal").matches(w("anything", "WindowsTerminal.exe"))
+
+
+def test_process_name_must_equal_the_term_not_merely_contain_it():
+    assert Target("Notepad").matches(w("x", "notepad.exe"))
+    assert not Target("Note").matches(w("x", "notepad.exe"))  # substring no longer matches
+
+
+# --- stricter validation ---------------------------------------------------
+
+
+@pytest.mark.parametrize("value", ["Notepad ", " Notepad", "x" * 64 + " "])
+def test_app_names_with_leading_or_trailing_space_are_rejected(value):
+    assert not is_valid_app_name(value)
+
+
+@pytest.mark.parametrize("value", ["spotify.exe", "App-1.2.EXE", "C:\\Program Files\\Spotify\\spotify.exe",
+                                   "C:\\Program Files (x86)\\App\\a.exe"])
+def test_valid_executables(value):
+    assert is_valid_executable(value)
+
+
+@pytest.mark.parametrize(
+    "value",
+    ["", "spotify", "a b.exe", "x & calc.exe", "a;b.exe", "..\\evil.exe", "C:\\..\\evil.exe",
+     "C:\\x\\a.exe & del y", "\\\\server\\share\\a.exe", "/usr/bin/a.exe", "cmd.exe /c calc", "a.exe\n"],
+)
+def test_invalid_executables(value):
+    assert not is_valid_executable(value)
+
+
+def test_target_validates_executable():
+    assert Target("Spotify", executable="spotify.exe").executable == "spotify.exe"
+    with pytest.raises(ValueError, match="executable"):
+        Target("Spotify", executable="spotify.exe & del x")
