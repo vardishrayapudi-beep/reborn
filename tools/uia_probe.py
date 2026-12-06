@@ -45,7 +45,9 @@ def _build_parser() -> argparse.ArgumentParser:
     sub.add_parser("windows", help="list visible top-level windows and check the environment")
 
     probe = sub.add_parser("probe", help="walk one window's UIA tree and judge readability")
-    probe.add_argument("--title", required=True, help="part of the window title (case-insensitive)")
+    probe.add_argument("--title", default="", help="part of the window title (case-insensitive)")
+    probe.add_argument("--process", help="exact process name, e.g. chrome.exe")
+    probe.add_argument("--handle", type=lambda v: int(v, 0), help="window handle from windows listing (hex or decimal)")
     probe.add_argument("--expect", nargs="*", default=[], metavar="PHRASE",
                        help="phrases you can SEE in that window; checks UIA exposes them")
     probe.add_argument("--pick", type=int, default=1, help="which match to use if several (1-based)")
@@ -100,14 +102,14 @@ def main(argv: list[str] | None = None, reader: TreeReader | None = None,
             print("", file=out)
             for i, w in enumerate(reader.list_windows(), 1):
                 print(f"{i:>3}. {w.title[:70]!r:<74} {w.class_name[:28]:<28} "
-                      f"{w.process_name or '?'}", file=out)
+                      f"{w.process_name or '?'} handle={w.handle:#x}", file=out)
             return 0
 
         limits = WalkLimits(args.max_elements, args.max_depth, args.time_budget)
         report, final = run_probe(
             reader, args.title, args.expect, limits,
             warmup=not args.no_warmup, warmup_seconds=args.warmup_seconds,
-            pick=args.pick, environment=environment,
+            pick=args.pick, environment=environment, process=args.process, handle=args.handle,
         )
         path = default_output_path(Path(args.out), args.title)
         path.parent.mkdir(parents=True, exist_ok=True)

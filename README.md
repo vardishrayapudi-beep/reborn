@@ -222,7 +222,9 @@ python -m pytest tests/test_uia_probe.py -q
 
 Open a disposable Notepad document and type the expected phrase yourself before probing. The JSON under `probe_output/` omits names, values, automation IDs, window titles and expected phrases by default. Keep `--include-text` off for private applications; the terminal report itself includes the selected title and your expected phrases. Password fields are suppressed on a best-effort basis using provider metadata. Off-screen flags and bounding rectangles are accessibility-provider reports, not proof that a control is visible or clickable. GOOD means the supplied test phrases were found, not that the entire UI is accessible. The traversal has element/depth limits and a cooperative time budget, not a hard timeout for a blocked Windows COM call.
 
-The reader has only been tested against fake desktop trees so far. Real Windows behavior and hybrid perception integration are pending. The normal agent continues to use screenshot perception.
+Window enumeration and Notepad phrase recognition were validated on Windows by the project user with the previous probe version. The merged diagnostics and browser coverage require fresh validation. The normal agent continues to use screenshot perception.
+
+When a video title does not contain YouTube, use `python tools/uia_probe.py windows` and select the browser using `--handle 0x...` (replace with the listed handle), or `--process chrome.exe --pick N` (replace N with the matching window index). Process matching is exact, and a process alone does not identify a specific browser tab. The probe never changes tabs or brings windows forward. The report includes parent-child indices, document scope, control counts, named-element coverage and cold/warm diagnostics. See [UIA validation guide](docs/UIA_PROBE.md).
 
 ## Tests
 

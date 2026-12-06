@@ -42,6 +42,8 @@ class Snapshot:
     errors: int
     truncated: bool
     seconds: float
+    parents: tuple[int, ...] = ()
+    error_samples: tuple[str, ...] = ()
 
 
 class TreeReader(Protocol):
@@ -53,7 +55,14 @@ class TreeReader(Protocol):
 
 def walk(reader: TreeReader, window: Window, limits: WalkLimits) -> Snapshot:
     start = monotonic()
-    stack = [(0, iter((reader.root(window),)))]
+    stack = [(0, -1, iter((reader.root(window),)))]
+    parents = []
+    samples = []
+
+    def record_error(label, exc):
+        sample = f"{label}: {type(exc).__name__}"
+        if sample not in samples and len(samples) < 8:
+            samples.append(sample)
     rows = []
     errors = 0
     truncated = False
@@ -61,14 +70,15 @@ def walk(reader: TreeReader, window: Window, limits: WalkLimits) -> Snapshot:
         if monotonic() - start >= limits.time_budget:
             truncated = True
             break
-        depth, nodes = stack[-1]
+        depth, parent, nodes = stack[-1]
         try:
             node = next(nodes)
         except StopIteration:
             stack.pop()
             continue
-        except Exception:
+        except Exception as exc:
             errors += 1
+            record_error("children iteration", exc)
             stack.pop()
             continue
         if len(rows) >= limits.max_elements:
@@ -76,23 +86,27 @@ def walk(reader: TreeReader, window: Window, limits: WalkLimits) -> Snapshot:
             break
         try:
             element = reader.describe(node)
-        except Exception:
+        except Exception as exc:
             errors += 1
+            record_error("describe", exc)
             element = Element()
         # Never retain password or uncertain edit-field contents.
         if element.password is not False:
             from dataclasses import replace
-            element = replace(element, value="", name="" if element.password is True or element.control_type == "Edit" else element.name)
+            element = replace(element, value="", name="" if element.password is True or element.control_type in {"Edit", "Document", "ComboBox"} else element.name)
+        index = len(rows)
         rows.append((depth, element))
+        parents.append(parent)
         try:
             children = iter(reader.children(node))
             if depth < limits.max_depth:
-                stack.append((depth + 1, children))
+                stack.append((depth + 1, index, children))
             elif next(children, None) is not None:
                 truncated = True
-        except Exception:
+        except Exception as exc:
             errors += 1
-    return Snapshot(tuple(rows), errors, truncated, monotonic() - start)
+            record_error("children", exc)
+    return Snapshot(tuple(rows), errors, truncated, monotonic() - start, tuple(parents), tuple(samples))
 
 
 def enable_dpi_awareness() -> str:
@@ -142,9 +156,9 @@ class PywinautoReader:
             password = bool(info.element.CurrentIsPassword)
         except Exception:
             password = None
-        name = "" if password is True or (password is None and control == "Edit") else (info.name or "")
+        name = "" if password is True or (password is None and control in {"Edit", "Document", "ComboBox"}) else (info.name or "")
         value = ""
-        if password is False and control in {"Edit", "Document"}:
+        if password is False and control in {"Edit", "Document", "ComboBox", "Hyperlink"}:
             try:
                 value = node.iface_value.CurrentValue or ""
             except Exception:
