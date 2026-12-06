@@ -143,6 +143,11 @@ class PywinautoReader:
                 continue
         return result
 
+    def foreground_window(self) -> Window | None:
+        import win32gui
+        handle = win32gui.GetForegroundWindow()
+        return next((w for w in self.list_windows() if w.handle == handle), None)
+
     def root(self, window: Window):
         return self._desktop.window(handle=window.handle).wrapper_object()
 
