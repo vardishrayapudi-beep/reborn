@@ -20,6 +20,7 @@ class Observation:
     reasons: tuple[str, ...]
     attempts: int
     elapsed: float
+    scan_counts: tuple[int, ...] = ()
 
 
 def content_matches(snapshot: Snapshot, phrases: tuple[str, ...]) -> tuple[bool, ...]:
@@ -70,6 +71,7 @@ def observe_foreground(reader: ForegroundReader, *, phrases: tuple[str, ...] = (
     latest = None
     reasons = ("budget_exhausted",)
     attempts = 0
+    counts = []
     while attempts < max_attempts:
         remaining = budget - (clock()-start)
         if remaining <= 0:
@@ -81,14 +83,15 @@ def observe_foreground(reader: ForegroundReader, *, phrases: tuple[str, ...] = (
         except Exception:
             latest = None
             reasons = ("uia_read_failed",)
+        counts.append(len(latest.elements) if latest is not None else 0)
         current = reader.foreground_window()
         if current is None or current.handle != window.handle or current.process_name != window.process_name or current.title != window.title:
-            return Observation(None, None, "unstable", ("foreground_changed",), attempts, clock()-start)
+            return Observation(None, None, "unstable", ("foreground_changed",), attempts, clock()-start, tuple(counts))
         if clock()-start >= budget:
             reasons = reasons + ("budget_exhausted",)
             break
         if not reasons:
-            return Observation(window, latest, "uia_candidate", (), attempts, clock()-start)
+            return Observation(window, latest, "uia_candidate", (), attempts, clock()-start, tuple(counts))
         if attempts < max_attempts:
             pause(min(retry_delay, max(0, budget-(clock()-start))))
-    return Observation(window, latest, "fallback_recommended", reasons, attempts, clock()-start)
+    return Observation(window, latest, "fallback_recommended", reasons, attempts, clock()-start, tuple(counts))
