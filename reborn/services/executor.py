@@ -1,5 +1,6 @@
 import subprocess
 import time
+import webbrowser
 from collections.abc import Mapping
 
 import pyautogui
@@ -7,7 +8,10 @@ import pyautogui
 from reborn.domain.action import (
     Action,
     ClickAction,
+    FocusWindowAction,
+    InstallAppAction,
     OpenAppAction,
+    OpenUrlAction,
     PressKeyAction,
     TypeAction,
     WaitAction,
@@ -35,9 +39,11 @@ class Executor:
     def __init__(
         self,
         app_launch_settle_seconds: float = 1.5,
+        install_timeout_seconds: float = 900.0,
         allowed_apps: Mapping[str, str] | None = None,
     ) -> None:
         self._app_launch_settle_seconds = app_launch_settle_seconds
+        self._install_timeout_seconds = install_timeout_seconds
         self._allowed_apps = normalize_allowlist(
             DEFAULT_ALLOWED_APPS if allowed_apps is None else allowed_apps
         )
@@ -62,6 +68,12 @@ class Executor:
                 self._open_app(app_name)
             case WaitAction(seconds=seconds):
                 time.sleep(seconds)
+            case OpenUrlAction(url=url):
+                self._open_url(url)
+            case FocusWindowAction(title_contains=title_contains):
+                self._focus_window(title_contains)
+            case InstallAppAction(winget_id=winget_id):
+                self._install_app(winget_id)
             case _:
                 raise ExecutionError(f"Unsupported action type: {type(action).__name__}")
 
@@ -97,3 +109,66 @@ class Executor:
         # the window instead of a fixed sleep, but that's out of scope
         # for this fix.
         time.sleep(self._app_launch_settle_seconds)
+
+    def _open_url(self, url: str) -> None:
+        # webbrowser.open returns False when no browser could be started.
+        if not webbrowser.open(url):
+            raise ExecutionError(f"No browser could be opened for {url!r}")
+
+    def _focus_window(self, title_contains: str) -> None:
+        # Imported here, not at module top, so adding this action does not
+        # make pywin32 a new import-time requirement for the whole Executor.
+        import win32con
+        import win32gui
+
+        needle = title_contains.lower()
+        matches: list[int] = []
+
+        def collect(hwnd: int, _extra: object) -> None:
+            if win32gui.IsWindowVisible(hwnd):
+                title = win32gui.GetWindowText(hwnd)
+                if title and needle in title.lower():
+                    matches.append(hwnd)
+
+        win32gui.EnumWindows(collect, None)
+        if not matches:
+            raise ExecutionError(f"No visible window title contains {title_contains!r}")
+
+        hwnd = matches[0]
+        if win32gui.IsIconic(hwnd):
+            win32gui.ShowWindow(hwnd, win32con.SW_RESTORE)
+        # Windows may refuse to move a window to the foreground (foreground-lock
+        # rules). That raises here and surfaces as ExecutionError via execute().
+        win32gui.SetForegroundWindow(hwnd)
+
+    def _install_app(self, winget_id: str) -> None:
+        # List form, no shell: winget_id is validated by InstallAppAction, and
+        # even so nothing here is ever interpreted by a shell.
+        command = [
+            "winget", "install",
+            "--id", winget_id,
+            "--exact",
+            "--silent",
+            "--accept-package-agreements",
+            "--accept-source-agreements",
+        ]
+        try:
+            result = subprocess.run(
+                command,
+                capture_output=True,
+                text=True,
+                errors="replace",
+                timeout=self._install_timeout_seconds,
+            )
+        except FileNotFoundError as exc:
+            raise ExecutionError("winget is not available on this system") from exc
+        except subprocess.TimeoutExpired as exc:
+            raise ExecutionError(
+                f"winget install {winget_id} timed out after {self._install_timeout_seconds:.0f}s"
+            ) from exc
+
+        if result.returncode != 0:
+            tail = (result.stdout or result.stderr or "").strip()[-300:]
+            raise ExecutionError(
+                f"winget install {winget_id} failed (exit {result.returncode}): {tail}"
+            )

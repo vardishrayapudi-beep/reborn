@@ -611,3 +611,46 @@ def test_memory_write_failure_is_logged_not_silent(caplog):
         ).run(Goal(objective="g"))
 
     assert any("Failed to write memory" in r.getMessage() for r in caplog.records)
+
+
+# --- Target acquisition + step recovery together --------------------------
+
+def test_agent_acquires_target_first_and_still_recovers_from_a_failed_step():
+    from reborn.domain.target import Target
+    from reborn.services.strategy_engine import AcquisitionResult, AttemptRecord
+
+    order = []
+
+    class Resolver:
+        def resolve(self, goal):
+            order.append("resolve")
+            return Target("Demo App")
+
+    class Engine:
+        def acquire(self, goal, target):
+            order.append("acquire")
+            return AcquisitionResult(
+                acquired=True, reason="ok", strategy="launch_local",
+                attempts=(AttemptRecord("launch_local", True, 1.0),),
+            )
+
+    class OrderedPlanner(FakePlanner):
+        def plan(self, *args, **kwargs):
+            order.append("plan")
+            return super().plan(*args, **kwargs)
+
+    evaluator = FakeGoalEvaluator([
+        GoalEvaluation(completed=False), GoalEvaluation(completed=False),
+        GoalEvaluation(completed=True, reason="done"),
+    ])
+    planner = OrderedPlanner([PlanningError("bad json"), WaitAction(seconds=1)])
+    memory = FakeMemory()
+
+    result = Agent(
+        FakePerception(), evaluator, planner, FakeExecutor(), memory=memory,
+        target_resolver=Resolver(), strategy_engine=Engine(),
+    ).run(Goal(objective="Open Demo App"))
+
+    assert order[:2] == ["resolve", "acquire"] and order.count("plan") == 2
+    assert result.cycles_run == 3
+    assert "strategy:launch_local:ok" in memory.stored_records[0].actions_taken

@@ -14,6 +14,7 @@ from reborn.domain.memory_record import MemoryRecord
 from reborn.services.execution_error import ExecutionError
 from reborn.services.goal_evaluator import GoalEvaluationError, GoalEvaluator
 from reborn.services.planner import Planner, PlanningError
+from reborn.services.strategy_engine import TargetUnavailableError
 
 if TYPE_CHECKING:
     # Executor and Perception pull in pyautogui/win32gui at import time,
@@ -26,6 +27,8 @@ if TYPE_CHECKING:
     from reborn.services.executor import Executor
     from reborn.services.memory import Memory
     from reborn.services.perception import Perception
+    from reborn.services.strategy_engine import StrategyEngine
+    from reborn.services.target_resolver import TargetResolver
 
 logger = logging.getLogger(__name__)
 
@@ -83,6 +86,10 @@ class Agent:
       and the loop tries again next cycle, up to a consecutive-failure
       cap, after which the last error is raised
     - the safety cap that stops an unbounded run
+    - (optional) running the target-acquisition phase before the loop:
+      TargetResolver names the app a Goal needs, StrategyEngine gets it
+      open by the best available route. Agent only sequences the two; the
+      choosing, gating and verifying live in their own components.
     """
 
     # How many recent step failures are shown to the Planner. Kept small
@@ -103,7 +110,11 @@ class Agent:
         max_consecutive_step_failures: int = 3,
         retry_delay_seconds: float = 0.0,
         sleep: Callable[[float], None] = time.sleep,
+        target_resolver: TargetResolver | None = None,
+        strategy_engine: StrategyEngine | None = None,
     ) -> None:
+        if (target_resolver is None) != (strategy_engine is None):
+            raise ValueError("target_resolver and strategy_engine must be provided together")
         if max_cycles < 1:
             raise ValueError("max_cycles must be at least 1")
         if max_evaluation_retries < 1:
@@ -124,6 +135,8 @@ class Agent:
         self._max_consecutive_step_failures = max_consecutive_step_failures
         self._retry_delay_seconds = retry_delay_seconds
         self._sleep = sleep
+        self._target_resolver = target_resolver
+        self._strategy_engine = strategy_engine
 
     def run(self, goal: Goal) -> AgentRunResult:
         logger.info("Starting run: goal=%r, max_cycles=%d", goal.objective, self._max_cycles)
@@ -138,6 +151,8 @@ class Agent:
         cycle = 0
 
         try:
+            self._acquire_target(goal, actions_taken)
+
             for cycle in range(1, self._max_cycles + 1):
                 world_state = self._perception.observe()
 
@@ -204,6 +219,29 @@ class Agent:
                 actions_taken=actions_taken,
             )
             raise
+
+    def _acquire_target(self, goal: Goal, actions_taken: list[str]) -> None:
+        if self._target_resolver is None or self._strategy_engine is None:
+            return
+        target = self._target_resolver.resolve(goal)
+        if target is None:
+            logger.info("Goal names no specific app; skipping target acquisition")
+            return  # run exactly as before
+        logger.info("Acquiring target %r", target.app_name)
+        result = self._strategy_engine.acquire(goal, target)
+        for attempt in result.attempts:
+            outcome = "ok" if attempt.succeeded else "failed"
+            actions_taken.append(f"strategy:{attempt.strategy}:{outcome}")
+            logger.info(
+                "Strategy %s %s in %.1fs%s",
+                attempt.strategy,
+                outcome,
+                attempt.seconds,
+                f" ({attempt.detail})" if attempt.detail else "",
+            )
+        if not result.acquired:
+            raise TargetUnavailableError(result.reason)
+        logger.info("Target acquired: %s", result.reason)
 
     @staticmethod
     def _describe_failure(exc: Exception, action: Action | None) -> str:
