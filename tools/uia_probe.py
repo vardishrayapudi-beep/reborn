@@ -114,7 +114,7 @@ def main(argv: list[str] | None = None, reader: TreeReader | None = None,
         path.write_text(to_json(report, final, args.include_text), encoding="utf-8")
         print(format_report(report, path), file=out)
         return 0
-    except ProbeError as exc:
+    except (ProbeError, ValueError, OSError) as exc:
         print(f"probe: {exc}", file=out)
         return 2
 

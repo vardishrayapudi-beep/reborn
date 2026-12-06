@@ -7,3 +7,6 @@ memory.jsonl
 *.egg-info/
 .venv/
 venv/
+
+# Local UI Automation diagnostics
+probe_output/
