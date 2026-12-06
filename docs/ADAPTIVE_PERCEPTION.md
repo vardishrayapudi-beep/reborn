@@ -30,3 +30,16 @@ failed UIA content is not retained in fallback state. Unavailable states discard
 window content. State is immutable and local, with no upload or persistence.
 The legacy screenshot-required WorldState, Agent, Planner and GoalEvaluator are
 unchanged. This is a migration boundary, not yet an autonomous agent integration.
+
+## Bounded change monitoring
+
+    python tools/watch_desktop.py --delay 5 --samples 10 --interval 1
+
+Compare fresh states locally. Counts represent added/removed element signatures,
+not stable element IDs: a changed label or rectangle can count as one removal
+and one addition. Hierarchy/order changes also trigger events. Screenshot
+comparison detects encoded-image differences, not semantic changes. Unavailable
+observations reset the baseline. No raw content is printed by the monitor.
+Polling does not eliminate scans or guarantee detection of transient changes.
+Optional --local-fallback captures all monitors in memory; use a non-private
+desktop. Ctrl+C stops polling (individual COM calls may block). No agent wiring.
