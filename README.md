@@ -1,5 +1,9 @@
 # REBORN
 
+**Goal-driven desktop automation for Windows**
+
+[![Python](https://img.shields.io/badge/Python-3.11%2B-blue)](https://www.python.org/) [![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11-blue)](docs/ARCHITECTURE.md) [![Status](https://img.shields.io/badge/Status-Early%20prototype-orange)](docs/ARCHITECTURE.md)
+
 An autonomous desktop AI agent for Windows. You give it a goal in plain
 language ("Open Notepad"); it looks at your screen, decides the next
 action, performs it with the mouse and keyboard, and repeats until the goal
