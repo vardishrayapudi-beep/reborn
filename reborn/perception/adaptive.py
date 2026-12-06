@@ -51,6 +51,10 @@ def assess(window: Window, snapshot: Snapshot, phrases: tuple[str, ...]) -> tupl
     return tuple(reasons)
 
 
+def same_identity(a: Window, b: Window | None) -> bool:
+    return b is not None and (a.handle, a.process_name, a.process_id) == (b.handle, b.process_name, b.process_id)
+
+
 def observe_foreground(reader: ForegroundReader, *, phrases: tuple[str, ...] = (),
                        limits: WalkLimits = WalkLimits(), budget: float = 6.0,
                        max_attempts: int = 3, retry_delay: float = 0.7,
@@ -85,8 +89,14 @@ def observe_foreground(reader: ForegroundReader, *, phrases: tuple[str, ...] = (
             reasons = ("uia_read_failed",)
         counts.append(len(latest.elements) if latest is not None else 0)
         current = reader.foreground_window()
-        if current is None or current.handle != window.handle or current.process_name != window.process_name or current.title != window.title:
+        if not same_identity(window, current):
             return Observation(None, None, "unstable", ("foreground_changed",), attempts, clock()-start, tuple(counts))
+        if current.title != window.title:
+            # A tab/navigation change may have occurred. Never accept the old tree.
+            window = current
+            latest = None
+            reasons = ("title_changed_rescan",)
+            continue
         if clock()-start >= budget:
             reasons = reasons + ("budget_exhausted",)
             break

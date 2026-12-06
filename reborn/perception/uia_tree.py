@@ -22,6 +22,7 @@ class Window:
     class_name: str
     process_name: str
     handle: int
+    process_id: int | None = None
 
 
 @dataclass(frozen=True)
@@ -145,8 +146,18 @@ class PywinautoReader:
 
     def foreground_window(self) -> Window | None:
         import win32gui
-        handle = win32gui.GetForegroundWindow()
-        return next((w for w in self.list_windows() if w.handle == handle), None)
+        import win32process
+        import psutil
+        try:
+            handle = win32gui.GetForegroundWindow()
+            if not handle:
+                return None
+            _, pid = win32process.GetWindowThreadProcessId(handle)
+            window = Window(win32gui.GetWindowText(handle), win32gui.GetClassName(handle),
+                            psutil.Process(pid).name(), handle, pid)
+            return window if win32gui.GetForegroundWindow() == handle else None
+        except Exception:
+            return None
 
     def root(self, window: Window):
         return self._desktop.window(handle=window.handle).wrapper_object()

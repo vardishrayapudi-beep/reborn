@@ -1,13 +1,23 @@
-# Adaptive perception (experimental)
+# Experimental adaptive and hybrid observer
 
-Run on Windows with existing probe dependencies and pywin32:
-    
-    python tools/observe_desktop.py --delay 5 --expect "Share" "Subscribe"
+Run on Windows with existing probe dependencies and pywin32.
 
-Switch to the intended non-private window during the countdown. The observer
-checks the foreground identity before accepting a scan, retries insufficient
-accessibility up to three times, and returns a heuristic UIA candidate or a
-fallback recommendation. The six-second budget is cooperative; COM calls
-can block beyond it. Title and tab matches alone do not establish content.
-No screenshot is captured or sent. Existing agent behavior is unchanged.
-Run pytest tests/test_adaptive_perception.py and the full suite before merging.
+    python tools/observe_desktop.py --delay 10 --expect "Share" "Subscribe"
+
+Switch to the intended non-private window during the countdown. Foreground
+metadata is read directly through Win32. A changed title causes a fresh scan,
+while a changed handle or process discards the observation. The scan budget
+is cooperative and COM calls may exceed it.
+
+Optional local screenshot fallback:
+
+    python tools/observe_desktop.py --delay 10 --expect "unique absent test phrase" --local-fallback
+
+Only enable this on a non-private desktop: captures include all monitors and
+may contain sensitive content. Images remain in memory, never uploaded or saved
+by this diagnostic. A detected foreground change before or after capture
+discards the image; this is not an atomic capture guarantee. A local screenshot
+is raw pixels, not OCR or semantic interpretation. UIA sufficiency is heuristic.
+The existing agent and WorldState contract are unchanged.
+
+Run the complete pytest suite before merging.
