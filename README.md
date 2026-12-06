@@ -28,6 +28,9 @@ Perception  ->  GoalEvaluator  ->  Planner  ->  Executor
 - **Memory** stores a short record of each run (goal, outcome, actions) in
   `~/.reborn/memory.jsonl`; relevant past runs are shown to Gemini as context.
 
+Before that loop starts, if your goal needs a specific app, REBORN first gets
+it open (see [Getting the right app open](#getting-the-right-app-open)).
+
 If a step fails (Gemini returns something unusable, or an action can't be
 carried out), the failure is told to the Planner and it tries something else.
 After 3 failures in a row the run stops. A run also stops after 25 cycles.
@@ -86,6 +89,9 @@ no goal was given.
 | --- | --- | --- |
 | Gemini API key | `GEMINI_API_KEY` environment variable | required |
 | Log level | `REBORN_LOG_LEVEL` (`DEBUG`, `INFO`, `WARNING`, ...) | `INFO` |
+| App-opening step | `REBORN_STRATEGIES=off` (or `0`/`false`/`no`) skips it | on |
+| Known apps | `~/.reborn/targets.json` (optional, see below) | none |
+| Learned route results | written automatically | `~/.reborn/strategy_outcomes.jsonl` |
 | Log file | written automatically | `~/.reborn/reborn.log` |
 | Memory file | written automatically | `~/.reborn/memory.jsonl` |
 
@@ -98,9 +104,12 @@ Model, cycle limit, retry counts and backoff are set in `build_agent()` in
   (PyAutoGUI's fail-safe) or press **Ctrl+C** in the terminal.
 - **Only allowlisted apps can be launched.** The app name comes from an AI
   that is reading your screen, so it is never run as a shell command. By
-  default it may open Notepad, Calculator, Paint and File Explorer; anything
-  else (including `cmd`, `powershell`, or text like `notepad & del x`) is
-  rejected before anything starts.
+  default it may open Notepad, Calculator, Paint and File Explorer, plus any
+  app in your `targets.json` that has an `executable`. Anything else
+  (including `cmd`, `powershell`, or text like `notepad & del x`) is rejected
+  before anything starts.
+- **Installing software always asks you first.** The prompt shows the exact
+  package id, and anything other than `y` means no.
 - **The AI can still click and type anywhere.** Only app launching is
   restricted. Don't run REBORN unattended on a machine with sensitive
   sessions open.
@@ -125,13 +134,54 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) ([PDF](docs/REBORN_Architecture
 the agent is built today and the proposed hybrid perception design (Windows UI
 Automation first, screenshot vision as fallback).
 
+## Getting the right app open
+
+When your goal needs one specific app ("Play music on Spotify"), REBORN tries
+routes in the best order before the main loop starts:
+
+1. **Reuse** a window that is already open.
+2. **Launch** the installed app.
+3. **Web version** in your browser (if the app has a `web_url`).
+4. **Install** it with winget (if it has a `winget_id`, and only after you
+   type `y`).
+
+It ranks the routes with a small simulation, checks after every attempt that
+the app's window really appeared, and learns from past results. Routes that
+cannot work are never offered: an app that is not launchable gets no launch
+route and no install route.
+
+The AI may only *name* the app. Web addresses, package ids and executables
+come from your own `~/.reborn/targets.json`, so the AI cannot choose what gets
+opened or installed. Example (keys are app names, case-insensitive):
+
+```json
+{
+  "spotify": {
+    "app_name": "Spotify",
+    "web_url": "https://open.spotify.com",
+    "winget_id": "Spotify.Spotify",
+    "window_hint": "Spotify",
+    "executable": "C:\\Users\\you\\AppData\\Roaming\\Spotify\\Spotify.exe"
+  }
+}
+```
+
+Find package ids with `winget search <name>`. `window_hint` (at least 3
+characters) is the text the app's window shows; `executable` is a bare
+`*.exe` name or an absolute path. Invalid entries are skipped with a warning.
+Turn the whole step off with `REBORN_STRATEGIES=off`.
+
 ## Project layout
 
 ```
 main.py                     entry point: builds the agent and runs one goal
+tools/
+  simulate_strategies.py    offline experiments on route selection
+  uia_probe.py              read-only UI Automation probe (needs reborn/perception)
 reborn/
   cli.py                    turns command-line arguments into a Goal
-  domain/                   plain data: Goal, Action, WorldState, MemoryRecord
+  domain/                   plain data: Goal, Action, WorldState, MemoryRecord,
+                            Target, Strategy, and input validation
   services/
     agent.py                the loop, retries, recovery, cycle limit
     perception.py           screenshot + active window (Windows only)
@@ -139,6 +189,12 @@ reborn/
     planner.py              "what is the next action?"
     executor.py             performs actions (pyautogui)
     app_allowlist.py        which apps may be launched
+    target_resolver.py      names the app a goal needs; trusted targets registry
+    strategy_engine.py      tries routes to get the app open, verifies each
+    strategy_selector.py    picks the next route (with strategy_simulator.py)
+    strategy_catalog.py     builds the routes for one app
+    strategy_stats.py       learns route success rates from past runs
+    confirmation.py         asks you before anything irreversible
     gemini_reasoning_client.py       Gemini API (used by main.py)
     anthropic_reasoning_client.py    optional alternative backend
     memory.py, json_memory_store.py, memory_store.py, memory_formatting.py
@@ -165,5 +221,10 @@ need `pywin32`, which only exists on Windows.
 - After launching an app the Executor waits a fixed 1.5 seconds; very slow
   apps may not be visible yet on the next look.
 - Memory relevance is a simple word-overlap match, not semantic search.
+- "Is the app open?" is a heuristic on the active window's title and process
+  name. It ignores terminal windows and needs a whole-word match, but an
+  editor showing a file called `notepad.py` can still look like Notepad.
+- Apps outside the built-in four need an entry with an `executable` in
+  `targets.json` before REBORN can launch or install them.
 - If Gemini's free tier rate-limits you, runs will retry with backoff
   (1s, 2s, ...) and then fail after 3 consecutive errors.

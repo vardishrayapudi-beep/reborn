@@ -20,6 +20,11 @@ Perception -> GoalEvaluator -> Planner -> Executor -> (observe again)
   model. The Planner returns exactly one action: click at coordinates, type
   text, press a key, open an app, or wait.
 - **Executor** performs that action. Interaction is coordinate-based.
+- **Target acquisition** runs once before the loop. If the goal needs a
+  specific app, the TargetResolver names it and the StrategyEngine gets it open
+  by the best route (reuse, launch, web version, or an approved install),
+  verifying each attempt from a fresh observation. The active window is
+  checked by title and process name; that check is also a heuristic.
 
 Today REBORN depends entirely on screenshots. It does not read Windows UI
 Automation data.
