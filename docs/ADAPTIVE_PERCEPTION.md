@@ -43,3 +43,22 @@ observations reset the baseline. No raw content is printed by the monitor.
 Polling does not eliminate scans or guarantee detection of transient changes.
 Optional --local-fallback captures all monitors in memory; use a non-private
 desktop. Ctrl+C stops polling (individual COM calls may block). No agent wiring.
+
+## Local visual text recognition (experimental)
+
+Install Tesseract OCR for Windows separately from a trusted distribution, with
+English language data. No new Python dependencies beyond Pillow are required.
+Provide the actual absolute executable path; example:
+
+    python tools/observe_desktop.py --delay 10 --expect "a visible test phrase" --local-fallback --ocr-exe "C:\Program Files\Tesseract-OCR\tesseract.exe"
+
+OCR runs only on accepted screenshot fallback, never on a sufficient UIA state.
+To force a fallback for testing, include a deliberately absent phrase as well.
+Optional --ocr-region L T R B selects a rectangle in screenshot-relative pixels.
+Recognized word rectangles map to virtual desktop coordinates using monitor origin.
+The adapter pipes PNG/TSV via stdin/stdout; no image or OCR files are written by
+REBORN. Results remain local and raw OCR text is not printed. Screen pixels can
+contain secrets that UIA password redaction cannot protect; use a disposable
+non-private desktop on all monitors. OCR confidence is engine-reported, not a
+calibrated probability. OCR is not object recognition, clickability detection,
+or semantic understanding. The legacy agent remains unchanged.

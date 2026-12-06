@@ -44,4 +44,5 @@ def capture_local():
         image = Image.frombytes("RGB", raw.size, raw.rgb)
         buffer = io.BytesIO()
         image.save(buffer, format="PNG")
-        return Screenshot(buffer.getvalue(), raw.width, raw.height)
+        return Screenshot(buffer.getvalue(), raw.width, raw.height,
+                          origin_x=sct.monitors[0]['left'], origin_y=sct.monitors[0]['top'])

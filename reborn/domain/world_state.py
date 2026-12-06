@@ -10,6 +10,8 @@ class Screenshot:
     width: int
     height: int
     format: str = "png"
+    origin_x: int = 0
+    origin_y: int = 0
 
     def __repr__(self) -> str:
         # Avoid dumping raw image bytes into logs/tracebacks.
@@ -74,6 +76,20 @@ class AccessibilityState:
 
 
 @dataclass(frozen=True)
+class VisualText:
+    text: str = field(repr=False)
+    bounds: tuple[int, int, int, int]
+    confidence: float
+
+
+@dataclass(frozen=True)
+class VisualState:
+    words: tuple[VisualText, ...] = field(repr=False)
+    status: str = "ok"
+    engine: str = "tesseract"
+
+
+@dataclass(frozen=True)
 class DesktopWorldState:
     """Experimental local observation; no implied atomicity or semantic understanding.
 
@@ -92,3 +108,4 @@ class DesktopWorldState:
     attempts: int = 0
     elapsed: float = 0.0
     scan_counts: tuple[int, ...] = ()
+    visual: VisualState | None = field(default=None, repr=False)
