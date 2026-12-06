@@ -5,8 +5,8 @@ from pathlib import Path
 from time import sleep
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from reborn.perception.hybrid import observe_hybrid, capture_local
-from reborn.perception.probe_analysis import summarize
+from reborn.perception.hybrid import capture_local
+from reborn.perception.unified import DesktopPerception
 from reborn.perception.uia_tree import PywinautoReader, enable_dpi_awareness
 
 
@@ -24,22 +24,19 @@ def main():
     reader = PywinautoReader()
     print(f"Switch to a non-private test window within {args.delay:g} seconds.", flush=True)
     sleep(args.delay)
-    hybrid = observe_hybrid(reader, capture_local if args.local_fallback else None,
-                            phrases=tuple(args.expect))
-    result = hybrid.uia
-    print(f"Mode: {hybrid.mode}; fallback detail: {hybrid.reason or 'none'}")
-    if hybrid.screenshot is not None:
-        print(f"Local screenshot: {hybrid.screenshot.width}x{hybrid.screenshot.height}; memory only")
-    print(f"Status: {result.status}; attempts: {result.attempts}; elapsed: {result.elapsed:.3f}s")
-    if result.window is not None:
-        print(f"Process: {result.window.process_name}; handle: {result.window.handle:#x}")
-        print(f"Window title (local): {result.window.title!r}")
-    print(f"Elements per scan: {list(result.scan_counts)}")
-    print("Reasons: " + (", ".join(result.reasons) or "none"))
-    if result.snapshot is not None:
-        print(f"Elements: {len(result.snapshot.elements)}")
-        print(f"Documents: {summarize(result.snapshot)['document_count']}")
-    return 0 if hybrid.mode in {"uia", "local_screenshot"} else 1
+    state = DesktopPerception(reader, capture_local if args.local_fallback else None).observe(
+        phrases=tuple(args.expect))
+    print(f"WorldState mode: {state.mode}; attempts: {state.attempts}; UIA elapsed: {state.elapsed:.3f}s")
+    if state.active_window is not None:
+        print(f"Process: {state.active_window.process_name}; handle: {state.window_handle:#x}")
+        print(f"Window title (local): {state.active_window.title!r}")
+    print(f"Elements per scan: {list(state.scan_counts)}")
+    print("Reasons: " + (", ".join(state.reasons) or "none"))
+    if state.accessibility is not None:
+        print(f"Structured elements: {len(state.accessibility.elements)}")
+    if state.screenshot is not None:
+        print(f"Local screenshot: {state.screenshot.width}x{state.screenshot.height}; memory only")
+    return 0 if state.mode in {"uia", "local_screenshot"} else 1
 
 
 if __name__ == "__main__":

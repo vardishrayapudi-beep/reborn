@@ -21,3 +21,12 @@ is raw pixels, not OCR or semantic interpretation. UIA sufficiency is heuristic.
 The existing agent and WorldState contract are unchanged.
 
 Run the complete pytest suite before merging.
+
+## Unified local state
+
+The diagnostic now consumes DesktopWorldState through DesktopPerception.
+Structured UIA and screenshot fallback are mutually exclusive accepted modalities;
+failed UIA content is not retained in fallback state. Unavailable states discard
+window content. State is immutable and local, with no upload or persistence.
+The legacy screenshot-required WorldState, Agent, Planner and GoalEvaluator are
+unchanged. This is a migration boundary, not yet an autonomous agent integration.

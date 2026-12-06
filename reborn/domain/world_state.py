@@ -1,4 +1,4 @@
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 
 
@@ -49,3 +49,46 @@ class WorldState:
     captured_at: datetime
     screenshot: Screenshot
     active_window: ActiveWindow | None = None
+
+
+@dataclass(frozen=True)
+class AccessibleElement:
+    index: int
+    parent: int
+    depth: int
+    control_type: str
+    name: str = field(repr=False)
+    value: str = field(repr=False)
+    bounds: tuple[int, int, int, int] | None = None
+    enabled: bool | None = None
+    offscreen: bool | None = None
+    password: bool | None = None
+
+
+@dataclass(frozen=True)
+class AccessibilityState:
+    elements: tuple[AccessibleElement, ...] = field(repr=False)
+    errors: int
+    truncated: bool
+    scan_seconds: float
+
+
+@dataclass(frozen=True)
+class DesktopWorldState:
+    """Experimental local observation; no implied atomicity or semantic understanding.
+
+    Separate from legacy WorldState, whose consumers require a screenshot.
+    Missing modalities are explicit. Unavailable observations retain diagnostics
+    only, not stale window data.
+    """
+    captured_at: datetime
+    mode: str
+    active_window: ActiveWindow | None = field(default=None, repr=False)
+    window_handle: int | None = None
+    process_id: int | None = None
+    accessibility: AccessibilityState | None = field(default=None, repr=False)
+    screenshot: Screenshot | None = field(default=None, repr=False)
+    reasons: tuple[str, ...] = ()
+    attempts: int = 0
+    elapsed: float = 0.0
+    scan_counts: tuple[int, ...] = ()
