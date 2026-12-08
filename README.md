@@ -13,6 +13,12 @@ is done.
 > **screenshot of your entire screen (all monitors) to the Gemini API on every
 > cycle**. Close anything private before you run it. See [Safety](#safety).
 
+## Experimental showcase
+
+See [showcase instructions](docs/SHOWCASE.md) for the local UIA-first observer,
+optional screenshot/OCR fallback, change monitoring and explicit opt-in
+read-only AI reasoning preview. These modules do not execute desktop actions.
+
 ## How it works
 
 Each cycle runs this loop:
