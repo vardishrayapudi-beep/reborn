@@ -4,7 +4,7 @@ import queue
 import threading
 import tkinter as tk
 from tkinter import messagebox
-from .widget_backend import app_request, launch_app, inspect_desktop, WidgetResult
+from .widget_backend import app_request, explicit_new, write_request, open_or_reuse, append_notepad, inspect_desktop, WidgetResult
 
 BG = "#101520"
 PANEL = "#202938"
@@ -100,7 +100,7 @@ class DesktopWidget:
             return
         self.expanded = True
         self.clear()
-        self.geometry(420, 460)
+        self.geometry(420, 530)
         frame = tk.Frame(self.root, bg=BG, padx=17, pady=14)
         frame.pack(fill="both", expand=True, padx=1, pady=1)
         header = tk.Frame(frame, bg=BG)
@@ -118,7 +118,7 @@ class DesktopWidget:
         self.prompt.pack(fill="x", pady=(8,8))
         self.prompt.insert("1.0", self.goal)
         self.prompt.bind("<Control-Return>", lambda _: self.submit())
-        for text, var in [("AI preview (sends screen labels to Gemini)", self.cloud),
+        for text, var in [("AI preview (sends screen labels to NVIDIA Nemotron)", self.cloud),
                           ("Local screenshot fallback (all monitors)", self.fallback)]:
             tk.Checkbutton(frame, text=text, variable=var, bg=BG, fg=MUTED,
                            selectcolor=PANEL, activebackground=BG, activeforeground=WHITE,
@@ -159,16 +159,34 @@ class DesktopWidget:
         name = app_request(goal)
         if name:
             if messagebox.askyesno("REBORN", f"Open {name}?", parent=self.root):
+                self.root.withdraw()
                 try:
-                    launch_app(name,approved=True)
-                    self.last,self.status = f"Launch requested: {name}.","LAUNCHED"
-                except OSError:
-                    self.last,self.status = "Unable to launch application.","ERROR"
+                    result = open_or_reuse(name, approved=True, new=explicit_new(goal))
+                    self.last,self.status = result.text,result.status
+                except Exception:
+                    self.last,self.status = "Unable to open application.","ERROR"
+                self.collapse()
+                self.root.deiconify()
+            return
+        literal = write_request(goal)
+        if literal is not None:
+            if len(literal) > 10000:
+                self.last,self.status = "Text exceeds 10000 characters.","RETRY"
                 self.show_result()
+                return
+            if messagebox.askyesno("REBORN", "Append this literal text to an existing Notepad document? No save.", parent=self.root):
+                self.root.withdraw()
+                try:
+                    result = append_notepad(literal)
+                    self.last,self.status = result.text,result.status
+                except Exception:
+                    self.last,self.status = "Unable to verify Notepad write.","RETRY"
+                self.collapse()
+                self.root.deiconify()
             return
         cloud, fallback = self.cloud.get(), self.fallback.get()
         if (cloud or fallback) and not messagebox.askyesno("REBORN privacy",
-                "Use only non-private content. AI preview may send screen labels to Gemini; "
+                "Use only non-private content. AI preview may send screen labels to NVIDIA Nemotron; "
                 "fallback may capture all monitors locally. Continue?",parent=self.root):
             return
         self.busy = True
